@@ -18,8 +18,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -88,7 +86,7 @@ internal fun <T> ContentUpdateCrossfade(
                     contentAlignment.align(androidx.compose.ui.unit.IntSize.Zero,
                         androidx.compose.ui.unit.IntSize(100, 100), direction).y / 100f)
                 val radius = ContentReplacementMotion.blur(visibility).dp.toPx()
-                renderEffect = if (radius > .01f) BlurEffect(radius, radius, TileMode.Decal) else null
+                renderEffect = BlurEffects.decal(radius)
             }, contentAlignment = contentAlignment) { content(value) }
     }
 }

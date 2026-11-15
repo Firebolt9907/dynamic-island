@@ -79,7 +79,11 @@ internal object Squircle {
         fun x(u: Float, v: Float) = ox + inX * u + outX * v
         fun y(u: Float, v: Float) = oy + inY * u + outY * v
         path.lineTo(x(0f, 0f), y(0f, 0f))
-        val (a, b, c, d) = listOf(k.a, k.b, k.c, k.d)
+        // Locals rather than destructuring a list: this runs every frame of a morph.
+        val a = k.a
+        val b = k.b
+        val c = k.c
+        val d = k.d
         // Ease in: zero curvature at the edge, tangent to the arc at its start.
         val su = a + b + c
         path.cubicTo(x(a, 0f), y(a, 0f), x(a + b, 0f), y(a + b, 0f), x(su, d), y(su, d))
@@ -124,9 +128,11 @@ internal class SquircleShape private constructor(
     override fun hashCode() = (31 * (corner?.hashCode() ?: 0) + percent) * 31 + smoothing.hashCode()
 }
 
+/** Pass a retained [path] when drawing every frame, so the morph allocates no native paths. */
 internal fun DrawScope.drawSquircle(color: Color, topLeft: Offset, size: Size, radius: Float,
-                                    style: DrawStyle = Fill, smoothing: Float = Squircle.SMOOTHING) {
-    drawPath(Squircle.path(Rect(topLeft, size), radius, smoothing = smoothing), color, style = style)
+                                    style: DrawStyle = Fill, smoothing: Float = Squircle.SMOOTHING,
+                                    path: Path = Path()) {
+    drawPath(Squircle.path(Rect(topLeft, size), radius, path, smoothing), color, style = style)
 }
 
 /**

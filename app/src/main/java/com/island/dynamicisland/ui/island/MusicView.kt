@@ -46,6 +46,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -300,6 +302,10 @@ fun ExpandedMusic(np: NowPlaying?, appear: () -> Float = { 1f }, interactive: Bo
     val accent = np?.let { Color(it.staticArtworkAccentColor) }?.brightAccent() ?: Color(0xFF34C759)
 
     val resize = remember { DeferredContentResize() }
+    // Composition only needs to know whether the card has begun appearing. Reading appear()
+    // directly here would recompose the whole card on every frame of the expansion spring.
+    val latestAppear by rememberUpdatedState(appear)
+    val appeared by remember { derivedStateOf { latestAppear() > 0f } }
     Column(
         Modifier
             .fillMaxWidth()
@@ -360,18 +366,18 @@ fun ExpandedMusic(np: NowPlaying?, appear: () -> Float = { 1f }, interactive: Bo
 
         Spacer(Modifier.height(3.dp))
         // iOS keeps the timeline neutral, leaving the album's color to the visualizer.
-        val progress = rememberPlaybackProgress(np, active = appear() > 0f)
+        val progress = rememberPlaybackProgress(np, active = appeared)
         val duration = np?.durationMs ?: 0L
         val canSeek = interactive && duration > 0L && commands != null
         var scrubFraction by remember(np?.trackIdentity, duration, canSeek) { mutableStateOf<Float?>(null) }
         val displayedProgress = scrubFraction ?: progress.value
-        val scrubMotionEnabled = appear() > 0f && !com.island.dynamicisland.power.LocalPowerSaveMode.current &&
+        val scrubMotionEnabled = appeared && !com.island.dynamicisland.power.LocalPowerSaveMode.current &&
             com.island.dynamicisland.power.LocalInteractionMotionAllowed.current
         val scrubEmphasis by rememberTimelineScrubEmphasis(scrubFraction != null, animate = scrubMotionEnabled)
         Row(Modifier.expandedContentEntrance(appear, 2, timelineCenter, compactHeight.value).fillMaxWidth().padding(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
             val elapsed = (duration * displayedProgress).toLong()
-            NumericTickerText(playbackTime(elapsed), enabled = appear() > 0f, color = Color(0xFF8E8E93), fontSize = 10.sp, lineHeight = 14.sp)
+            NumericTickerText(playbackTime(elapsed), enabled = appeared, color = Color(0xFF8E8E93), fontSize = 10.sp, lineHeight = 14.sp)
             Canvas(Modifier.weight(1f).height(24.dp)
                 .then(if (canSeek) Modifier.pointerInput(np?.trackIdentity, duration, canSeek, commands) {
                     awaitEachGesture {
@@ -415,7 +421,7 @@ fun ExpandedMusic(np: NowPlaying?, appear: () -> Float = { 1f }, interactive: Bo
                     size = Size(size.width * displayedProgress, barHeight), cornerRadius = CornerRadius(barHeight / 2))
             }
             NumericTickerText(if (duration > 0) "−${playbackTime(duration - elapsed)}" else "−0:00",
-                enabled = appear() > 0f,
+                enabled = appeared,
                 color = Color(0xFF8E8E93), fontSize = 10.sp, lineHeight = 14.sp)
         }
 
@@ -440,7 +446,7 @@ fun ExpandedMusic(np: NowPlaying?, appear: () -> Float = { 1f }, interactive: Bo
                 ExtraControlSlot(slots.right, np, interactive)
             }
         }
-        MusicLyrics(np, active = interactive && appear() > 0f,
+        MusicLyrics(np, active = interactive && appeared,
             previewPositionMs = scrubFraction?.let { (duration * it).toLong() },
             modifier = Modifier.expandedContentEntrance(appear, 4, lyricsCenter, compactHeight.value))
     }

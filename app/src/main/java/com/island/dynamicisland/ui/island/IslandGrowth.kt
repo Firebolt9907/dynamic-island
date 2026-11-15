@@ -7,6 +7,12 @@ import androidx.compose.animation.core.spring
 internal object IslandGrowth {
     const val hapticProgress = 0.58f
 
+    /**
+     * Expansion at or beyond this counts as settled for composition-level switches (stopping
+     * compact-only tickers). Below 1 so a spring's sub-percent tail cannot toggle them again.
+     */
+    const val settledProgress = 0.995f
+
     // Width leads height along a bowed path; reversal follows the identical silhouette.
     fun widthFraction(progress: Float): Float {
         val p = progress.coerceIn(0f, 1f)
