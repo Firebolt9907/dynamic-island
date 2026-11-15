@@ -47,8 +47,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.node.invalidateDraw
@@ -742,22 +741,30 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
             // Only the shadow is blurred. It lives outside the card's clipping layer and
             // on a stable surface, so its falloff isn't cropped by the touch window.
             // A wider, denser halo separates the black card from busy backgrounds.
-            Canvas(Modifier.blur(32.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)) {
-                val raw = motion.fraction
-                val p = raw.coerceIn(0f, 1f)
-                val w = lerp(expansionPlacement().width.dp, expandedW, IslandGrowth.silhouetteWidthFraction(raw)).toPx()
-                val h = lerp(collapsedH, expandedH, IslandGrowth.silhouetteHeightFraction(raw)).toPx()
-                val x = size.width / 2f + (tuning.centerXOffsetDp + expansionPlacement().center).dp.toPx() * (1f - p) - w / 2f
-                val corner = silhouetteCorner(raw).toPx()
-                drawSquircle(
-                    Color.Black.copy(alpha = (0.26f + 0.64f * p) * expansionPlacement().alpha),
-                    topLeft = Offset(x - 6.dp.toPx() * p,
-                        lerp(tuning.topOffsetDp.dp, expandedTop, p).toPx() - 6.dp.toPx() * p),
-                    size = Size(w + 12.dp.toPx() * p, h + 12.dp.toPx() * p),
-                    radius = corner,
-                    smoothing = cornerSmoothing,
-                    path = shadowPath,
-                )
+            // Blurred at quarter resolution with a matching sigma: the same 32 dp halo, but
+            // each morph frame filters ~1/16 of the display-wide layer's pixels.
+            Canvas(Modifier.reducedResolutionBlur { with(density) { 32.dp.toPx() } }) {
+                val shadowAlpha = expansionPlacement().alpha
+                if (shadowAlpha <= 0f) return@Canvas
+                // Draw in full-size coordinates; the layer scales this back up.
+                scale(1f / IslandShadow.FACTOR, 1f / IslandShadow.FACTOR, Offset.Zero) {
+                    val raw = motion.fraction
+                    val p = raw.coerceIn(0f, 1f)
+                    val w = lerp(expansionPlacement().width.dp, expandedW, IslandGrowth.silhouetteWidthFraction(raw)).toPx()
+                    val h = lerp(collapsedH, expandedH, IslandGrowth.silhouetteHeightFraction(raw)).toPx()
+                    val fullWidth = size.width * IslandShadow.FACTOR
+                    val x = fullWidth / 2f + (tuning.centerXOffsetDp + expansionPlacement().center).dp.toPx() * (1f - p) - w / 2f
+                    val corner = silhouetteCorner(raw).toPx()
+                    drawSquircle(
+                        Color.Black.copy(alpha = (0.26f + 0.64f * p) * shadowAlpha),
+                        topLeft = Offset(x - 6.dp.toPx() * p,
+                            lerp(tuning.topOffsetDp.dp, expandedTop, p).toPx() - 6.dp.toPx() * p),
+                        size = Size(w + 12.dp.toPx() * p, h + 12.dp.toPx() * p),
+                        radius = corner,
+                        smoothing = cornerSmoothing,
+                        path = shadowPath,
+                    )
+                }
             }
             androidx.compose.ui.layout.Layout(
                 modifier = Modifier
