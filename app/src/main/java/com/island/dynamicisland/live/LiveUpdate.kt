@@ -253,12 +253,13 @@ fun readLiveUpdate(context: Context, sbn: StatusBarNotification): LiveUpdate? {
     val isCall = isOngoingCallNotification(sbn)
     val clock = if (isCall) null else readNotificationClock(context, n)
     // Clock's timer is a custom layout with a count-down Chronometer and no typed clock.
-    val customCountdown = if (custom != null && clock == null && !isCall && sportsScore == null &&
+    val customCountdown = if (sbn.isOngoing && custom != null && clock == null && !isCall && sportsScore == null &&
         (n.category == Notification.CATEGORY_ALARM || listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT)
             .any { n.extras.getCharSequence(it)?.contains("timer", ignoreCase = true) == true })) {
         readCustomCountdown(context, custom)
     } else null
-    val category = if (isCall || sportsScore != null) null
+    // Categories only qualify ongoing notifications; skip the text scan for everything else.
+    val category = if (isCall || sportsScore != null || !sbn.isOngoing) null
         else classifyOngoingActivity(ongoingSignals(sbn, customCountdown = customCountdown != null))
     if (!isLiveUpdate(sbn, sportsFinal = isSportsFinal, metricStopwatch = clock?.stopwatch != null, category = category)) return null
 
