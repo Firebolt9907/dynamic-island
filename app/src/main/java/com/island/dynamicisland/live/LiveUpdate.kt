@@ -48,6 +48,8 @@ data class LiveUpdate(
     val keyValue: ActivityKeyValue? = null,
     val secondaryValue: ActivityKeyValue? = null,
     val maneuver: NavigationManeuver? = null,
+    /** Ordered order/ride stages for the expanded bottom region. */
+    val steps: ActivitySteps? = null,
 )
 
 object LiveUpdateRepository {
@@ -255,7 +257,7 @@ fun readLiveUpdate(context: Context, sbn: StatusBarNotification): LiveUpdate? {
     // Clock's timer is a custom layout with a count-down Chronometer and no typed clock.
     val customCountdown = if (sbn.isOngoing && custom != null && clock == null && !isCall && sportsScore == null &&
         (n.category == Notification.CATEGORY_ALARM || listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT)
-            .any { n.extras.getCharSequence(it)?.contains("timer", ignoreCase = true) == true })) {
+            .any { mentionsTimer(n.extras.getCharSequence(it)) })) {
         readCustomCountdown(context, custom)
     } else null
     // Categories only qualify ongoing notifications; skip the text scan for everything else.
@@ -348,11 +350,18 @@ fun readLiveUpdate(context: Context, sbn: StatusBarNotification): LiveUpdate? {
         customCountdownClock(it.deadlineElapsedMs, postedElapsed, countdownPausedByActions(parsed.actions.map(LiveAction::title)))
     }
     val navigation = parsed.isNavigation || activityCategory == ActivityCategory.NAVIGATION
+    val countdown = (parsed.countdown ?: customClock)?.let { timer ->
+        // Clock states the length ("5 min timer"); otherwise keep the total from the first post seen.
+        val stated = statedTimerDurationMs(listOf(title, text(Notification.EXTRA_TEXT), customCountdown?.label.orEmpty(),
+            clock?.label.orEmpty()))
+        timer.copy(totalMs = countdownTotalMs(stated, LiveUpdateRepository.get(sbn.key)?.countdown?.totalMs,
+            timer.remainingAt(android.os.SystemClock.elapsedRealtime())))
+    }
     return parsed.copy(
         // ActivityKit shows at most two buttons; housekeeping actions yield to task controls.
         actions = if (isCall) parsed.actions
             else primaryActionIndices(parsed.actions.map(LiveAction::title)).map { parsed.actions[it] },
-        countdown = parsed.countdown ?: customClock,
+        countdown = countdown,
         // The custom layout only hosted the timer; the island draws the countdown itself.
         customContent = if (customClock != null && parsed.customParts == null) null else parsed.customContent,
         category = activityCategory,
@@ -363,5 +372,7 @@ fun readLiveUpdate(context: Context, sbn: StatusBarNotification): LiveUpdate? {
         maneuver = if (navigation) navigationManeuver(title, text(Notification.EXTRA_TEXT), text(Notification.EXTRA_BIG_TEXT)) else null,
         keyValue = activityKeyValue(activityCategory, parsed.title, parsed.text, parsed.details, parsed.status),
         secondaryValue = activitySecondaryValue(activityCategory, parsed.title, parsed.text, parsed.details),
+        steps = activitySteps(activityCategory, parsed.title, parsed.status, parsed.text, parsed.progress,
+            parsed.progressStyle?.points?.map(LiveProgressPoint::fraction).orEmpty()),
     )
 }

@@ -84,6 +84,7 @@ the accessibility service and notification access enabled.
 scripts/showcase.sh start                     # loop every scene; ~3.2 s per step
 scripts/showcase.sh start --step 2500 --once  # faster, single pass
 scripts/showcase.sh start --scenes sports,nav,transfer --no-music
+scripts/showcase.sh start --scenes steps,stylesteps,timerring --no-music  # order stages, timer ring
 scripts/showcase.sh stop
 ```
 

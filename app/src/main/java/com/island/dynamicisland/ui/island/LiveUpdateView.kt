@@ -43,6 +43,8 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -182,7 +184,7 @@ private fun statusGlyph(live: LiveUpdate): com.island.dynamicisland.live.Compact
 
 @Composable
 private fun indicatorLabel(live: LiveUpdate): String = live.countdown?.let { countdownTime(it) } ?: live.stopwatch?.let { stopwatchTime(it) }
-    ?: if (live.isNavigation) live.turnDistance ?: "Next turn"
+    ?: if (live.isNavigation) live.turnDistance ?: live.keyValue?.value?.let(::compactValue) ?: "Next turn"
     else if (live.transfer?.paused == true) "Paused"
     else live.keyValue?.value?.let(::compactValue) ?: compactLiveStatus(live.status, live.progress, live.text, live.details)
 
@@ -501,7 +503,7 @@ private fun ExpandedLiveUpdateContent(live: LiveUpdate, appear: () -> Float, int
                     val labelGap = (cameraInset - 17.dp).coerceAtLeast(3.dp)
                     Spacer(Modifier.height(labelGap))
                     if (live.isNavigation) {
-                        ContentUpdateText(live.turnDistance ?: "Next turn", replacementKey = 0,
+                        ContentUpdateText(live.turnDistance ?: live.keyValue?.value ?: "Next turn", replacementKey = 0,
                             style = TextStyle(color = liveAccent, fontSize = 22.sp, lineHeight = 26.sp,
                                 fontWeight = FontWeight.Bold), contentAlignment = Alignment.CenterStart,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -608,18 +610,28 @@ private fun ExpandedLiveUpdateContent(live: LiveUpdate, appear: () -> Float, int
                 }
             }
         }
-        if (!live.isNavigation && !isSports && (live.indeterminate || live.progress != null)) {
+        // Without source progress, order/ride stages fill the bottom region. A source's own bar
+        // (a driver's approach, a styled ProgressStyle) is kept, captioned with the stage.
+        val steps = live.steps?.takeIf { live.progressStyle == null && live.progress == null }
+        if (!live.isNavigation && !isSports && steps != null) {
+            Spacer(Modifier.height(12.dp))
+            LiveActivityReveal(appear, 2, compactHeight, topPadding) { ActivityStepTracker(steps, liveAccent) }
+        } else if (!live.isNavigation && !isSports && (live.indeterminate || live.progress != null)) {
             Spacer(Modifier.height(if (live.transfer != null) 6.dp else 12.dp))
             LiveActivityReveal(appear, 2, compactHeight, topPadding) {
                 if (live.indeterminate && live.transfer?.paused != true) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(4.dp), color = liveAccent)
                 else live.progress?.let { progress ->
-                    if (live.progressStyle != null) LiveProgressTrack(live.progressStyle, progress, liveAccent, active = stopwatchActive)
-                    else {
+                    if (live.progressStyle != null) Column {
+                        LiveProgressTrack(live.progressStyle, progress, liveAccent, active = stopwatchActive)
+                        live.steps?.caption?.let { StepCaption(it, Modifier.padding(horizontal = 8.dp)) }
+                    }
+                    else Column {
                         val displayedProgress = rememberLiveProgress(progress, active = stopwatchActive)
                         LinearProgressIndicator(progress = { displayedProgress.value },
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(4.dp),
                             color = liveAccent, trackColor = liveAccent.copy(alpha = .18f),
                             gapSize = 0.dp, drawStopIndicator = {})
+                        live.steps?.caption?.let { StepCaption(it, Modifier.padding(horizontal = 8.dp)) }
                     }
                 }
             }
@@ -790,7 +802,8 @@ private fun LiveActivityActionButton(title: String, interactive: Boolean, corner
         label = "liveActionHighlight")
     // Capsule buttons, like ActivityKit's.
     Box(modifier.graphicsLayer { scaleX = scale; scaleY = scale }
-        .clip(RoundedCornerShape(percent = 50)).background(background)
+        // The press highlight animates in the draw phase, without recomposing the button.
+        .clip(RoundedCornerShape(percent = 50)).drawBehind { drawRect(background) }
         // Hidden controls must not intercept the compact island's hold gesture.
         .then(if (interactive) Modifier.clickable(interactionSource = interaction,
             indication = ripple(color = liveAccent), role = androidx.compose.ui.semantics.Role.Button,
@@ -1014,10 +1027,11 @@ internal fun SecondaryActivityContent(np: NowPlaying?, live: LiveUpdate?, music:
         }
         return
     }
+    val ring = rememberMinimalRingProgress(live.takeUnless { music })
     androidx.compose.ui.layout.Layout(content = {
         IslandArtwork(np, if (music) null else live, height * (if (music) CompactArtworkFraction else compactLiveIconFraction), height * CompactArtworkFraction * CompactArtworkCornerFraction,
             Modifier.graphicsLayer { alpha = if (music) transfer() else 1f }
-                .then(if (!music && live?.progress != null) Modifier.minimalProgressRing(live.progress, Color(live.accentColor), transfer)
+                .then(if (ring != null && live != null) Modifier.minimalProgressRing(ring, Color(live.accentColor), transfer)
                     else Modifier), liveIconInset = { 0f })
         if (music) Equalizer(np?.let { Color(it.staticArtworkAccentColor).brightAccent() } ?: Color.White,
             np?.isPlaying == true, modifier = Modifier.size(height * CompactVisualizerWidthFraction, height * CompactVisualizerHeightFraction))
@@ -1043,25 +1057,45 @@ internal fun SecondaryActivityContent(np: NowPlaying?, live: LiveUpdate?, music:
 }
 
 /**
+ * What the minimal ring shows: the source's progress, a timer's remaining share of its full
+ * length (emptying like an iOS timer), or the share of order/ride stages reached.
+ */
+@Composable
+private fun rememberMinimalRingProgress(live: LiveUpdate?): (() -> Float)? {
+    val timer = live?.countdown?.takeIf { it.totalMs != null && live.progress == null }
+    val remaining = rememberCountdownFraction(timer)
+    return when {
+        live == null -> null
+        live.progress != null -> { val value = live.progress; { value } }
+        timer != null -> { { remaining.value } }
+        live.steps != null && !live.indeterminate -> { val value = live.steps.fraction; { value } }
+        else -> null
+    }
+}
+
+/**
  * iOS's minimal presentation wraps the glyph in its progress. The ring fades out as the
  * bubble widens into its compact layout, where the trailing indicator carries the value.
+ * Geometry and strokes are cached per size; animation frames only read [transfer] and [progress].
  */
-private fun Modifier.minimalProgressRing(progress: Float, tint: Color, transfer: () -> Float): Modifier = drawWithContent {
-    // Shrink the glyph inside the ring so the two never touch.
-    val ring = (1f - transfer().coerceIn(0f, 1f))
-    if (ring <= 0f) { drawContent(); return@drawWithContent }
+private fun Modifier.minimalProgressRing(progress: () -> Float, tint: Color, transfer: () -> Float): Modifier = drawWithCache {
     val stroke = 2.dp.toPx()
+    val trackStroke = androidx.compose.ui.graphics.drawscope.Stroke(stroke)
+    val arcStroke = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
     val radius = size.minDimension / 2f + 3.dp.toPx() - stroke / 2f
-    val topLeft = androidx.compose.ui.geometry.Offset(center.x - radius, center.y - radius)
+    val topLeft = androidx.compose.ui.geometry.Offset(size.width / 2f - radius, size.height / 2f - radius)
     val arcSize = androidx.compose.ui.geometry.Size(radius * 2, radius * 2)
-    val glyphScale = 1f - .22f * ring
-    drawContext.transform.scale(glyphScale, glyphScale, center)
-    drawContent()
-    drawContext.transform.scale(1f / glyphScale, 1f / glyphScale, center)
-    drawArc(tint.copy(alpha = .28f * ring), 0f, 360f, false, topLeft, arcSize,
-        style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
-    drawArc(tint.copy(alpha = ring), -90f, 360f * progress.coerceIn(0f, 1f), false, topLeft, arcSize,
-        style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+    onDrawWithContent {
+        // Shrink the glyph inside the ring so the two never touch.
+        val ring = (1f - transfer().coerceIn(0f, 1f))
+        if (ring <= 0f) { drawContent(); return@onDrawWithContent }
+        val glyphScale = 1f - .22f * ring
+        drawContext.transform.scale(glyphScale, glyphScale, center)
+        drawContent()
+        drawContext.transform.scale(1f / glyphScale, 1f / glyphScale, center)
+        drawArc(tint.copy(alpha = .28f * ring), 0f, 360f, false, topLeft, arcSize, style = trackStroke)
+        drawArc(tint.copy(alpha = ring), -90f, 360f * progress().coerceIn(0f, 1f), false, topLeft, arcSize, style = arcStroke)
+    }
 }
 
 /** A secondary agent bubble drops the logo: its counts alone, or just the leading glyph in a round bubble. */

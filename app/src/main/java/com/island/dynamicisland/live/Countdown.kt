@@ -3,8 +3,12 @@ package com.island.dynamicisland.live
 import java.util.Locale
 
 /** Monotonic deadline, or a fixed remaining duration supplied by a paused timer. */
-data class Countdown(val deadlineElapsedMs: Long, val pausedRemainingMs: Long? = null) {
+data class Countdown(val deadlineElapsedMs: Long, val pausedRemainingMs: Long? = null, val totalMs: Long? = null) {
     fun remainingAt(nowElapsedMs: Long): Long = (pausedRemainingMs ?: (deadlineElapsedMs - nowElapsedMs)).coerceAtLeast(0L)
+
+    /** Remaining share of the full length, for a ring that empties like an iOS timer; null without a total. */
+    fun remainingFractionAt(nowElapsedMs: Long): Float? =
+        totalMs?.takeIf { it > 0L }?.let { (remainingAt(nowElapsedMs).toFloat() / it).coerceIn(0f, 1f) }
 
     fun format(nowElapsedMs: Long): String {
         // Round up so a positive fraction of a second never reads as expired.

@@ -14,6 +14,12 @@ internal fun significantLiveUpdateKey(update: LiveUpdate): String {
             return "${update.category.name.lowercase(java.util.Locale.ROOT)}:${activityStage(update).orEmpty()}"
         ActivityCategory.VPN -> return "vpn"
         ActivityCategory.TIMER -> return "timer:${update.countdown?.pausedRemainingMs != null}:${activityStage(update).orEmpty()}"
+        // A new order/ride stage reopens the card; ETA and wording changes within a stage don't.
+        ActivityCategory.DELIVERY, ActivityCategory.RIDE -> {
+            val step = activityStepIndex(update.category, update.title, update.status, update.text)
+                ?: update.steps?.current
+            if (step != null) return "step:${update.category.name.lowercase(java.util.Locale.ROOT)}:$step"
+        }
         else -> Unit
     }
     update.sportsScore?.let { score ->

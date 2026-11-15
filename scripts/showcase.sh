@@ -3,8 +3,10 @@
 # Debug builds only. Usage:
 #   scripts/showcase.sh start [--step MS] [--once] [--no-music] [--scenes a,b,c] [--install]
 #   scripts/showcase.sh stop
-# Scenes: agent sports nav transfer timer call ride delivery flight workout recorder waze vpn stopwatch music multi
-# Default: agent,sports,nav,transfer,timer,call,ride,delivery,flight,workout,recorder,waze,vpn,multi
+# Scenes: agent sports nav transfer timer call ride delivery steps stylesteps flight workout recorder waze vpn
+#         timerring stopwatch music multi
+# Default: agent,sports,nav,transfer,timer,call,ride,delivery,steps,stylesteps,flight,workout,recorder,waze,vpn,
+#          timerring,multi
 set -euo pipefail
 
 PKG=com.island.dynamicisland

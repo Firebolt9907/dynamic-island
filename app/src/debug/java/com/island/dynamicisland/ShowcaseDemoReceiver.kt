@@ -66,7 +66,7 @@ class ShowcaseDemoReceiver : BroadcastReceiver() {
 
 private object Showcase {
     val allScenes = listOf("agent", "sports", "nav", "transfer", "timer", "call", "ride",
-        "delivery", "flight", "workout", "recorder", "waze", "vpn", "multi")
+        "delivery", "steps", "stylesteps", "flight", "workout", "recorder", "waze", "vpn", "timerring", "multi")
 
     private const val AGENT = 1901
     private const val SPORTS = 1902
@@ -82,6 +82,9 @@ private object Showcase {
     private const val RECORDER = 1912
     private const val WAZE = 1913
     private const val VPN = 1914
+    private const val ORDER = 1915
+    private const val STYLED_ORDER = 1916
+    private const val SHORT_TIMER = 1917
 
     private val handler = Handler(Looper.getMainLooper())
     private val token = Any()
@@ -177,6 +180,30 @@ private object Showcase {
                     at(stepMs / 2) { delivery(context, "Your Dasher is on the way", "Arrives in 9 min", 60) }
                     at(stepMs) { delivery(context, "Your Dasher is nearby", "Arriving in 2 min", 90) }
                     stepMs * 3 / 2
+                }
+                // Uber Eats: the order walks its stage ladder; the expanded card shows the step tracker.
+                "steps" -> {
+                    val stages = listOf(
+                        "Order confirmed" to "Sent to Tacos El Gordo · Arrives 7:40 PM",
+                        "Preparing your order" to "Arrives 7:40 PM",
+                        "Courier is heading your way" to "Arriving in 8 min",
+                        "Your courier is nearby" to "Arriving in 2 min",
+                    )
+                    stages.forEachIndexed { i, (title, text) -> at(i * stepMs * 2 / 3) { order(context, title, text) } }
+                    stepMs * 2 / 3 * stages.size
+                }
+                // Android 16 ProgressStyle points: the source's own stages and tracker icon, captioned by the text stage.
+                "stylesteps" -> {
+                    val ticks = listOf(10 to "Preparing your order", 35 to "Your order is on the way",
+                        60 to "Your order is on the way", 85 to "Your Dasher is nearby")
+                    ticks.forEachIndexed { i, (p, title) -> at(i * stepMs / 2) { styledOrder(context, p, title) } }
+                    stepMs / 2 * ticks.size + stepMs / 2
+                }
+                // A short timer behind a ride: the timer's minimal bubble ring empties as it counts down.
+                "timerring" -> {
+                    at(0) { shortTimer(context) }
+                    at(stepMs / 4) { ride(context, 40, "4 min", "Alex is 4 min away") }
+                    stepMs * 3
                 }
                 "flight" -> {
                     at(0) { flight(context, "Boarding 5:55 PM · Gate B12", "Departs 6:25 PM · Seat 14C") }
@@ -413,6 +440,48 @@ private object Showcase {
             addAction(action(context, "Dismiss"))
             addAction(action(context, "Contact Dasher"))
             addAction(action(context, "Order details"))
+        }
+
+    // Uber Eats: one order notification per stage, with no progress bar, so stages come from the text.
+    private fun order(context: Context, title: String, text: String) =
+        publish(context, ORDER, "com.ubercab.eats", "Uber Eats", promoted = false) {
+            setSmallIcon(Icon.createWithBitmap(textGlyph("E", 0xFF06C167.toInt())))
+            setColor(0xFF06C167.toInt())
+            setContentTitle(title)
+            setContentText(text)
+            addAction(action(context, "Contact"))
+            addAction(action(context, "Order details"))
+        }
+
+    // DoorDash on Android 16: ProgressStyle points mark the order's stages and a tracker icon rides the bar.
+    private fun styledOrder(context: Context, progress: Int, title: String) =
+        publish(context, STYLED_ORDER, "com.dd.doordash", "DoorDash", promoted = false) {
+            setSmallIcon(Icon.createWithBitmap(textGlyph("D", 0xFFFF3008.toInt())))
+            setColor(0xFFFF3008.toInt())
+            setContentTitle(title)
+            setContentText("Arrives 7:12 PM")
+            if (Build.VERSION.SDK_INT >= 36) {
+                setStyle(Notification.ProgressStyle()
+                    .setStyledByProgress(true)
+                    .setProgressPoints(listOf(25, 50, 75).map { Notification.ProgressStyle.Point(it).setColor(0xFFFF3008.toInt()) })
+                    .setProgressTrackerIcon(Icon.createWithBitmap(textGlyph("➤", 0xFFFF3008.toInt())))
+                    .setProgress(progress))
+            } else setProgress(100, progress, false)
+            addAction(action(context, "Contact Dasher"))
+        }
+
+    // Clock: a one-minute timer already part-way down, so its ring visibly empties.
+    private fun shortTimer(context: Context) =
+        publish(context, SHORT_TIMER, "com.google.android.deskclock", "Clock") {
+            setSmallIcon(Icon.createWithBitmap(stopwatchGlyph(0xFFFFFFFF.toInt())))
+            setColor(0xFFFFA000.toInt())
+            setCategory(Notification.CATEGORY_ALARM)
+            setContentTitle("1 min timer")
+            setUsesChronometer(true)
+            setChronometerCountDown(true)
+            setWhen(System.currentTimeMillis() + 45_000L)
+            addAction(action(context, "Pause"))
+            addAction(action(context, "+1:00"))
         }
 
     // United: flight number, boarding time and gate.
