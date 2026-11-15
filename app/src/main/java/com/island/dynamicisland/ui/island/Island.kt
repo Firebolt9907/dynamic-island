@@ -580,11 +580,17 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                 android.util.Log.d("IslandSwitch", message)
         }, reflow = reflow) }
     placementMotion.cameraCenter = (cameraGuide?.centerXFromScreenCenterDp ?: tuning.centerXOffsetDp) - tuning.centerXOffsetDp
+    placementMotion.compactHeight = collapsedH.value
     LaunchedEffect(destinationPlacements) {
         // Inside the lens nothing is visible, so the new layout is adopted outright.
         if (reflow.hidden) placementMotion.snap(destinationPlacements)
-        else placementMotion.retarget(destinationPlacements)
+        else placementMotion.retarget(destinationPlacements, slots.primary)
     }
+    // Departing activities keep their last content until they have merged back into the pill.
+    val departingContent = remember { mutableMapOf<String, com.island.dynamicisland.live.LiveUpdate>() }
+    activities.forEach { departingContent[it.key] = it }
+    val departingShown = placementMotion.departingKeys.filter { it !in slots.keys }
+    departingContent.keys.retainAll(activities.map { it.key }.toSet() + departingShown)
     // Keyed on holding rather than the request, which clears the moment the slots swap.
     LaunchedEffect(presentedSlots, holdingSlots, musicPeekStaged) {
         // A peek sequences the camera itself; its end restarts this with the full set.
@@ -1234,7 +1240,8 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         collapsedAlpha = if (activityKey == IslandActivities.MUSIC) .45f else 1f) { with(density) { (collapsedH / 2).toPx() } }
                     .background(Color.Black)) {
                     Box(Modifier.graphicsLayer {
-                        alpha = reflow.contentAlpha(activityKey)
+                        // A droplet shows its content only once it has split from the pill.
+                        alpha = reflow.contentAlpha(activityKey) * ActivityDroplet.contentAlpha(arrivalFrame().presence)
                         // Swell with the bubble's entrance overshoot, and scale with the content fade.
                         scaleX = placementMotion.overshootScale(activityKey) * ActivityBubbleMotion.fadeScale(alpha)
                         scaleY = scaleX
@@ -1246,6 +1253,18 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                     }
                 }
             }
+                }
+            }
+            // Removed side activities stay drawn while they merge back into the pill's end cap.
+            departingShown.forEach { activityKey ->
+                key(activityKey) {
+                    DepartingActivityBubble(placementMotion, activityKey, collapsedH,
+                        if (activityKey == IslandActivities.MUSIC) musicEdge else neutralEdge) {
+                        SecondaryActivityContent(np ?: departedMusic.value, departingContent[activityKey],
+                            activityKey == IslandActivities.MUSIC, collapsedH,
+                            { placementMotion.frame(activityKey, ActivityPlacement(0f, 0f, 0f, 0f)).detail },
+                            scoresOnly = scoresOnly)
+                    }
                 }
             }
             Box(Modifier.layout { measurable, _ ->
@@ -1288,6 +1307,9 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                 with(density) { (if (travelsInward) kotlin.math.abs(targetLeft - position.left).dp + maxOf(targetWidth, arrivalFrame.width.dp) else arrivalFrame.width.dp).roundToPx() },
                 with(density) { (if (travelsInward) position.topOffset.dp + collapsedH else collapsedH).roundToPx() }))
         }
+        val departingBubbles = departingShown.indices.map { index ->
+            measurables[2 + slots.secondaries.size + index].measure(constraints.copy(minWidth = 0, minHeight = 0))
+        }
         val primaryCompanion = measurables.last().measure(androidx.compose.ui.unit.Constraints.fixed(
             with(density) { primaryCompanionPlacement().width.dp.roundToPx() }, with(density) { collapsedH.roundToPx() }))
         layout(constraints.maxWidth, constraints.maxHeight) {
@@ -1298,6 +1320,13 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
             shadow.place(0, 0)
             // The central card stays above every unselected merging bubble.
             pill.place(left, top, zIndex = 1f)
+            departingShown.forEachIndexed { index, activityKey ->
+                val frame = placementMotion.frame(activityKey, ActivityPlacement(0f, 0f, 0f, 0f))
+                // Beneath the pill and the remaining bubbles: it sinks into the end cap.
+                departingBubbles[index].place(with(density) {
+                    (displayWidth / 2f + tuning.centerXOffsetDp + frame.center - frame.width / 2f).dp.roundToPx()
+                }, top, zIndex = -1f)
+            }
             val companion = primaryCompanionPlacement()
             // Once a selected side card is compact, the camera/primary covers
             // its return overlap. Switch while the primary companion is invisible.
@@ -1322,7 +1351,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                     // Only the selected activity may sit above the card. Pair companions
                     // return underneath it, just like companions in the three-activity layout.
                     zIndex = if (ownsPromotion) 2f else 0f)
-                val visible = placementMotion.progress.value >= .98f && reflow.pressable && progress < .25f && (!motion.transferringActivities || ownsPromotion) &&
+                val visible = placementMotion.nearlySettled && reflow.pressable && progress < .25f && (!motion.transferringActivities || ownsPromotion) &&
                     movingLeft >= 0 && movingLeft + width <= constraints.maxWidth && movingTop + with(density) { collapsedH.roundToPx() } <= constraints.maxHeight
                 ActivityTouchBounds(activityKey, movingLeft, movingTop, if (visible) width else 0,
                     if (visible) with(density) { collapsedH.roundToPx() } else 0)
@@ -1386,3 +1415,32 @@ private const val LAUNCH_ANTICIPATION_MIN_MS = 600L
 /** Give up on a launch the system never confirms, e.g. a notification opening another package. */
 private const val LAUNCH_ANTICIPATION_TIMEOUT_MS = 1_600L
 private class PeekLensHidden : kotlinx.coroutines.CancellationException("peek inside lens")
+
+/** A removed side activity, drawn only while it merges back into the pill's end cap. */
+@Composable
+private fun DepartingActivityBubble(placementMotion: ActivityPlacementMotion, activityKey: String,
+                                    height: androidx.compose.ui.unit.Dp, edge: Color,
+                                    content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    fun frame() = placementMotion.frame(activityKey, ActivityPlacement(0f, 0f, 0f, 0f))
+    Box(Modifier.layout { measurable, _ ->
+        val child = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(
+            frame().width.dp.roundToPx().coerceAtLeast(1), height.roundToPx()))
+        layout(child.width, child.height) { child.place(0, 0) }
+    }.graphicsLayer {
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+        val alpha = frame().alpha
+        this.alpha = alpha
+        scaleX = ActivityBubbleMotion.fadeScale(alpha)
+        scaleY = scaleX
+        clip = false
+    }.islandEdge(edge, expansion = { 0f },
+        collapsedAlpha = if (activityKey == IslandActivities.MUSIC) .45f else 1f) { with(density) { (height / 2).toPx() } }
+        .background(Color.Black)) {
+        Box(Modifier.graphicsLayer {
+            alpha = ActivityDroplet.contentAlpha(frame().presence)
+            scaleX = ActivityBubbleMotion.fadeScale(alpha)
+            scaleY = scaleX
+        }, propagateMinConstraints = true) { content() }
+    }
+}

@@ -2,10 +2,12 @@ package com.island.dynamicisland.ui.island
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FloatSpringSpec
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -17,7 +19,6 @@ import kotlinx.coroutines.launch
 /** Deliberate acceleration and a long settling tail for detached activity travel. */
 internal object ActivityBubbleMotion {
     private val travelEasing = CubicBezierEasing(.42f, 0f, .18f, 1f)
-    val arrival = tween<Float>(620, easing = travelEasing)
     val merge = tween<Float>(380, easing = travelEasing)
     val departure = tween<Float>(460, easing = travelEasing)
 
@@ -28,14 +29,35 @@ internal object ActivityBubbleMotion {
     fun fadeScale(alpha: Float): Float = FADED_SCALE + (1f - FADED_SCALE) * alpha.coerceIn(0f, 1f)
 }
 
-internal data class ActivityPlacement(val center: Float, val width: Float, val alpha: Float, val detail: Float, val grouping: Float = 0f) {
+/**
+ * [alpha] is the silhouette's opacity; [presence] is the opacity of what is drawn inside it. They
+ * differ for a droplet: an emerging bubble is opaque black from the start (it is hidden under the
+ * pill it splits from) while its content only appears once it has separated.
+ */
+internal data class ActivityPlacement(val center: Float, val width: Float, val alpha: Float, val detail: Float,
+                                      val grouping: Float = 0f, val presence: Float = 1f) {
     fun towards(other: ActivityPlacement, progress: Float): ActivityPlacement {
         val p = progress.coerceIn(0f, 1f)
         if (p == 0f) return this
         if (p == 1f) return other
         fun mix(a: Float, b: Float) = a + (b - a) * p
         return ActivityPlacement(mix(center, other.center), mix(width, other.width),
-            mix(alpha, other.alpha), mix(detail, other.detail), mix(grouping, other.grouping))
+            mix(alpha, other.alpha), mix(detail, other.detail), mix(grouping, other.grouping),
+            mix(presence, other.presence))
+    }
+
+    internal fun component(index: Int): Float = when (index) {
+        0 -> center
+        1 -> width
+        2 -> alpha
+        3 -> detail
+        4 -> grouping
+        else -> presence
+    }
+
+    internal companion object {
+        const val COMPONENTS = 6
+        fun of(values: FloatArray) = ActivityPlacement(values[0], values[1], values[2], values[3], values[4], values[5])
     }
 }
 
@@ -207,23 +229,126 @@ internal fun ActivityPlacement.absorbed(cameraCenter: Float, lensWidth: Float, a
     val detailFade = (1f - inward / .45f).coerceIn(0f, 1f)
     val vanish = ((inward - .62f) / (CameraReflowMotion.HIDDEN - .62f)).coerceIn(0f, 1f)
     return ActivityPlacement(mix(center, cameraCenter), mix(width, minOf(width, lensWidth)),
-        alpha * (1f - vanish * vanish * (3f - 2f * vanish)), detail * detailFade, grouping * detailFade)
+        alpha * (1f - vanish * vanish * (3f - 2f * vanish)), detail * detailFade, grouping * detailFade, presence)
+}
+
+/**
+ * Liquid split/merge geometry. A bubble buds off the primary pill's end cap: it starts as a
+ * circle exactly covering that cap (the pill draws above it, so nothing is visible), springs out
+ * to its slot and widens, and only then shows its content. A leaving bubble does the reverse.
+ */
+internal object ActivityDroplet {
+    /** The circle hidden in [primary]'s end cap on the side of [towardCenter], for pills of [height]. */
+    fun tucked(primary: ActivityPlacement, towardCenter: Float, height: Float): ActivityPlacement {
+        val side = if (towardCenter < primary.center) -1f else 1f
+        val size = minOf(height, primary.width)
+        val cap = primary.center + side * (primary.width - size) / 2f
+        return ActivityPlacement(cap, size, 1f, 0f, 0f, 0f)
+    }
+
+    /**
+     * Content opacity for a droplet's [presence]: nothing while it is still mostly inside the
+     * pill, then a fade that completes as it reaches its slot.
+     */
+    fun contentAlpha(presence: Float): Float {
+        val p = ((presence - CONTENT_START) / (1f - CONTENT_START)).coerceIn(0f, 1f)
+        return p * p * (3f - 2f * p)
+    }
+
+    const val CONTENT_START = .45f
+
+}
+
+/**
+ * SwiftUI-style springs for compact placement (stiffness = (2π / response)², unit mass).
+ * Every placement component follows its own spring, so retargeting mid-flight keeps both the
+ * position and the velocity it had; nothing restarts from rest.
+ */
+internal object ActivityPlacementSprings {
+    private fun stiffness(responseSeconds: Float): Float =
+        (2f * kotlin.math.PI.toFloat() / responseSeconds).let { it * it }
+
+    /** Slot travel and resizing: no bounce, so the pill never dips past its new size. */
+    val travel = FloatSpringSpec(dampingRatio = 1f, stiffness = stiffness(.5f), visibilityThreshold = .01f)
+    /** A detached bubble pops out with a slight liquid overshoot (about 2%). */
+    val split = FloatSpringSpec(dampingRatio = .78f, stiffness = stiffness(.5f), visibilityThreshold = .01f)
+    /** Merging back is a little quicker and does not bounce out of the pill again. */
+    val merge = FloatSpringSpec(dampingRatio = 1f, stiffness = stiffness(.4f), visibilityThreshold = .01f)
 }
 
 /** Stable activity identities retain their on-screen position when a slot assignment changes. */
 internal class ActivityPlacementMotion(initial: Map<String, ActivityPlacement>, private val lensWidth: Float,
                                        private val trace: (String) -> Unit = {},
                                        private val reflow: CameraReflowMotion? = null) {
-    val progress = Animatable(1f)
-    private var origins by mutableStateOf(initial)
+    /** One key's spring segment: per-component start value and velocity toward [to]. */
+    private class Track(val from: FloatArray, val velocity: FloatArray, val to: ActivityPlacement,
+                        val spec: FloatSpringSpec, val durationNanos: Long) {
+        fun value(elapsed: Long): ActivityPlacement {
+            if (elapsed >= durationNanos) return to
+            val values = FloatArray(ActivityPlacement.COMPONENTS) { index ->
+                spec.getValueFromNanos(elapsed, from[index], to.component(index), velocity[index])
+            }
+            return ActivityPlacement.of(values)
+        }
+
+        fun velocity(elapsed: Long): FloatArray = FloatArray(ActivityPlacement.COMPONENTS) { index ->
+            if (elapsed >= durationNanos) 0f
+            else spec.getVelocityFromNanos(elapsed, from[index], to.component(index), velocity[index])
+        }
+
+        companion object {
+            fun at(rest: ActivityPlacement) = Track(FloatArray(ActivityPlacement.COMPONENTS) { rest.component(it) },
+                FloatArray(ActivityPlacement.COMPONENTS), rest, ActivityPlacementSprings.travel, 0L)
+
+            fun spring(from: ActivityPlacement, velocity: FloatArray, to: ActivityPlacement,
+                       spec: FloatSpringSpec): Track {
+                val start = FloatArray(ActivityPlacement.COMPONENTS) { from.component(it) }
+                var duration = 0L
+                for (index in 0 until ActivityPlacement.COMPONENTS) {
+                    if (start[index] == to.component(index) && velocity[index] == 0f) continue
+                    duration = maxOf(duration, spec.getDurationNanos(start[index], to.component(index), velocity[index]))
+                }
+                return Track(start, velocity, to, spec, duration)
+            }
+        }
+    }
+
+    private var tracks by mutableStateOf(initial.mapValues { Track.at(it.value) })
+    /** Nanoseconds into the current segment; every key's spring shares this clock. */
+    private var elapsed by mutableLongStateOf(0L)
+    private var lastFrameNanos = Long.MIN_VALUE
+    var running by mutableStateOf(false)
+        private set
     private var destinations by mutableStateOf(initial)
+    /** Stationary per-key bounds of each spring's complete path, including any overshoot. */
+    private var envelopes by mutableStateOf(initial)
+    /** Activities no longer in the layout that are still merging back into the pill. */
+    var departingKeys by mutableStateOf(emptySet<String>())
+        private set
     var cameraCenter by mutableStateOf(0f)
+    /** Compact pill height; a droplet buds off as a circle of this diameter. */
+    var compactHeight by mutableStateOf(lensWidth * 2.5f)
     val destinationKeys: Set<String> get() = destinations.keys
+
+    /** True once every slot is within a point of its destination (touch targets can follow). */
+    val nearlySettled: Boolean get() {
+        if (!running) return true
+        val time = elapsed
+        return destinations.all { (key, destination) ->
+            val now = tracks[key]?.value(time) ?: return@all true
+            kotlin.math.abs(now.center - destination.center) < 1f && kotlin.math.abs(now.width - destination.width) < 1f
+        }
+    }
+
+    /** Spring position without any camera reflow applied. */
+    private fun raw(key: String): ActivityPlacement? {
+        val track = tracks[key] ?: return null
+        return if (running) track.value(elapsed) else track.to
+    }
 
     fun frame(key: String?, fallback: ActivityPlacement): ActivityPlacement {
         if (key == null) return fallback
-        val destination = destinations[key] ?: return arrival()
-        val placed = (origins[key] ?: arrival()).towards(destination, progress.value)
+        val placed = raw(key) ?: return arrival()
         return reflow?.let { placed.absorbed(cameraCenter, lensWidth, it.absorption(key)) } ?: placed
     }
 
@@ -233,57 +358,140 @@ internal class ActivityPlacementMotion(initial: Map<String, ActivityPlacement>, 
      */
     fun overshootScale(key: String?): Float {
         val absorption = reflow?.absorption(key) ?: return 1f
-        if (key == null || absorption >= 0f) return 1f
-        val destination = destinations[key] ?: return 1f
-        val placed = (origins[key] ?: arrival()).towards(destination, progress.value)
+        if (key == null || absorption >= 0f || key !in destinations) return 1f
+        val placed = raw(key) ?: return 1f
         if (placed.width <= 0f) return 1f
         return (placed.absorbed(cameraCenter, lensWidth, absorption).width / placed.width).coerceAtLeast(1f)
     }
 
     /** Jump to [next] while it cannot be seen, e.g. inside the camera during a reflow. */
     suspend fun snap(next: Map<String, ActivityPlacement>) {
-        progress.snapTo(1f)
-        origins = next
+        tracks = next.mapValues { Track.at(it.value) }
         destinations = next
+        envelopes = next
+        departingKeys = emptySet()
+        elapsed = 0L
+        running = false
         trace("placement snap count=${next.size}")
     }
 
     /** A stationary native input window covers the visual's complete compact travel. */
     fun touchEnvelope(key: String?, fallback: ActivityPlacement): ActivityPlacement {
         val destination = destinations[key] ?: fallback
-        if (progress.value == 1f) return destination
-        val origin = origins[key] ?: arrival()
-        val left = minOf(origin.center - origin.width / 2f, destination.center - destination.width / 2f)
-        val right = maxOf(origin.center + origin.width / 2f, destination.center + destination.width / 2f)
-        return destination.copy(center = (left + right) / 2f, width = right - left)
+        if (!running) return destination
+        return envelopes[key] ?: destination
     }
 
-    private fun arrival() = ActivityPlacement(cameraCenter, lensWidth, 0f, 0f)
+    private fun arrival() = ActivityPlacement(cameraCenter, lensWidth, 0f, 0f, 0f, 1f)
 
-    suspend fun retarget(next: Map<String, ActivityPlacement>) {
-        if (next == destinations) return
-        // Sample before resetting progress so a second arrival doesn't restart the first jump.
-        val current = next.mapValues { (key, target) -> frame(key, target) }
-        progress.snapTo(0f)
-        origins = current
-        destinations = next
-        val started = System.nanoTime()
-        var lastFrame = started
-        var longestGap = 0L
-        var frames = 0
-        var completed = false
-        trace("placement start count=${next.size} origins=${current.values} targets=${next.values}")
-        try {
-            progress.animateTo(1f, ActivityBubbleMotion.arrival) {
-                val now = System.nanoTime()
-                longestGap = maxOf(longestGap, now - lastFrame)
-                lastFrame = now
-                frames++
+    /**
+     * Retarget every activity from where it is, at the velocity it has. [primary] is the central
+     * pill (by default the first key, as [activityPlacements] orders them): new side activities
+     * bud off its end cap, removed ones merge back into it, and a new primary inherits the old
+     * primary's silhouette instead of blinking out and regrowing from the camera.
+     */
+    suspend fun retarget(next: Map<String, ActivityPlacement>, primary: String? = next.keys.firstOrNull()) {
+        if (next == destinations && departingKeys.isEmpty()) {
+            // Same layout: an interrupted segment resumes on its own clock instead of freezing.
+            if (running) runClock(resume = true)
+            return
+        }
+        val time = elapsed
+        val wasRunning = running
+        fun current(key: String) = tracks[key]?.let { if (wasRunning) it.value(time) else it.to }
+        fun velocity(key: String) = tracks[key]?.takeIf { wasRunning }?.velocity(time)
+            ?: FloatArray(ActivityPlacement.COMPONENTS)
+        val previous = destinations
+        val previousPrimary = currentPrimary?.takeIf { it in previous } ?: previous.keys.firstOrNull()
+        val inheritsPrimary = primary != null && primary !in tracks && previousPrimary != null &&
+            previousPrimary !in next
+        // Where the primary pill is now: droplets start in its current end cap.
+        val primaryNow = primary?.let { current(it) }
+            ?: previousPrimary?.takeIf { inheritsPrimary }?.let { current(it) }
+        val primaryTarget = primary?.let { next[it] }
+        val updated = HashMap<String, Track>()
+        next.forEach { (key, target) ->
+            val existing = current(key)
+            updated[key] = when {
+                existing != null -> Track.spring(existing, velocity(key), target, ActivityPlacementSprings.travel)
+                key == primary && inheritsPrimary -> Track.spring(current(previousPrimary!!)!!.copy(presence = 1f),
+                    velocity(previousPrimary), target, ActivityPlacementSprings.travel)
+                key != primary && primaryNow != null -> Track.spring(
+                    ActivityDroplet.tucked(primaryNow, target.center, compactHeight),
+                    FloatArray(ActivityPlacement.COMPONENTS), target, ActivityPlacementSprings.split)
+                else -> Track.spring(arrival(), FloatArray(ActivityPlacement.COMPONENTS), target, ActivityPlacementSprings.travel)
             }
+        }
+        val leaving = (previous.keys + departingKeys).filter { it !in next && !(inheritsPrimary && it == previousPrimary) }
+        leaving.forEach { key ->
+            val now = current(key) ?: return@forEach
+            val target = if (primaryTarget != null) ActivityDroplet.tucked(primaryTarget, now.center, compactHeight)
+                else arrival().copy(presence = 0f)
+            updated[key] = Track.spring(now, velocity(key), target, ActivityPlacementSprings.merge)
+        }
+        tracks = updated
+        destinations = next
+        departingKeys = leaving.filter { it in updated }.toSet()
+        currentPrimary = primary
+        envelopes = updated.mapValues { (_, track) -> envelope(track) }
+        elapsed = 0L
+        running = true
+        trace("placement start count=${next.size} departing=${departingKeys.size} targets=${next.values}")
+        // An interrupted segment continues on the same clock; an idle one starts on its first frame.
+        runClock(resume = wasRunning)
+    }
+
+    /** Advance the shared segment clock until every spring, including departures, has settled. */
+    private suspend fun runClock(resume: Boolean) {
+        val duration = tracks.values.maxOfOrNull { it.durationNanos } ?: 0L
+        val resumedAt = elapsed
+        var start = 0L
+        var frames = 0
+        var longestGap = 0L
+        var completed = false
+        try {
+            while (true) {
+                val now = withFrameNanos { it }
+                if (frames == 0) {
+                    // Continue from the last rendered instant; after a long pause, start afresh.
+                    val continuous = resume && lastFrameNanos != Long.MIN_VALUE &&
+                        now - lastFrameNanos in 0L..STALE_FRAME_NANOS
+                    start = (if (continuous) lastFrameNanos else now) - resumedAt
+                } else longestGap = maxOf(longestGap, now - lastFrameNanos)
+                lastFrameNanos = now
+                frames++
+                elapsed = now - start
+                if (elapsed >= duration) break
+            }
+            val settled = destinations
+            tracks = settled.mapValues { Track.at(it.value) }
+            envelopes = settled
+            departingKeys = emptySet()
+            running = false
             completed = true
         } finally {
-            trace("placement end completed=$completed progress=${progress.value} frames=$frames maxGapMs=${longestGap / 1_000_000} durationMs=${(System.nanoTime() - started) / 1_000_000}")
+            trace("placement end completed=$completed frames=$frames maxGapMs=${longestGap / 1_000_000} durationMs=${duration / 1_000_000}")
         }
+    }
+
+    private var currentPrimary: String? = initial.keys.firstOrNull()
+
+    /** Union of [track]'s whole path, sampled finely enough to include a spring's overshoot. */
+    private fun envelope(track: Track): ActivityPlacement {
+        var left = Float.MAX_VALUE
+        var right = -Float.MAX_VALUE
+        val samples = 48
+        for (step in 0..samples) {
+            val at = track.value(track.durationNanos * step / samples)
+            left = minOf(left, at.center - at.width / 2f)
+            right = maxOf(right, at.center + at.width / 2f)
+        }
+        return track.to.copy(center = (left + right) / 2f, width = right - left)
+    }
+
+    private companion object {
+        /** A retarget after the motion sat idle this long starts its clock afresh. */
+        const val STALE_FRAME_NANOS = 100_000_000L
     }
 }
 
