@@ -11,6 +11,8 @@ private val statedDuration = Regex(
         "(?:(\\d{1,4})\\s*(?:$secondUnit)$notLetter)?(?!\\s*(?:left|remaining|restantes?|restant|übrig|बाकी))",
     RegexOption.IGNORE_CASE,
 )
+internal fun mentionsTimer(text: CharSequence?): Boolean = text != null && timerWord.containsMatchIn(text)
+
 private val timerWord = Regex("\\btimers?\\b|" + LocalizedTerms.words(LocalizedTerms.timer), RegexOption.IGNORE_CASE)
 
 /**

@@ -6,17 +6,8 @@ internal fun compactLiveStatus(status: String, progress: Float?, text: String, d
     val critical = compact(status)
     if (critical.isNotEmpty() && critical.length <= 12) return critical
     if (progress != null) return "${(progress.coerceIn(0f, 1f) * 100).toInt()}%"
-    // Only extract an explicit duration, rather than guessing an ETA from arbitrary numbers.
-    val duration = Regex("(?<![\\p{L}\\p{N}.,])(\\d+(?:[.,]\\d+)*)\\s*(minutes?|mins?|hours?|hrs?|seconds?|secs?)\\b", RegexOption.IGNORE_CASE)
-        .find(listOf(critical, text, details).joinToString("\n"))
-    if (duration != null) {
-        val unit = when (duration.groupValues[2].lowercase(java.util.Locale.ROOT).first()) {
-            'h' -> "hr"
-            's' -> "sec"
-            else -> "min"
-        }
-        return "${duration.groupValues[1]} $unit"
-    }
+    // Only extract an explicit duration (in any supported language), rather than guessing an ETA from arbitrary numbers.
+    shortDuration(listOf(critical, text, details).joinToString("\n"))?.let { return it }
     val score = Regex("""(?<!\S)(\d{1,3}\s*[-–]\s*\d{1,3})(?!\S)""")
         .find(listOf(text, details).joinToString("\n"))
     if (score != null) {

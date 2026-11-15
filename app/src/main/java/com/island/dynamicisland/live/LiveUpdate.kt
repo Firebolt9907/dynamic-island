@@ -257,7 +257,7 @@ fun readLiveUpdate(context: Context, sbn: StatusBarNotification): LiveUpdate? {
     // Clock's timer is a custom layout with a count-down Chronometer and no typed clock.
     val customCountdown = if (sbn.isOngoing && custom != null && clock == null && !isCall && sportsScore == null &&
         (n.category == Notification.CATEGORY_ALARM || listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT)
-            .any { n.extras.getCharSequence(it)?.contains("timer", ignoreCase = true) == true })) {
+            .any { mentionsTimer(n.extras.getCharSequence(it)) })) {
         readCustomCountdown(context, custom)
     } else null
     // Categories only qualify ongoing notifications; skip the text scan for everything else.

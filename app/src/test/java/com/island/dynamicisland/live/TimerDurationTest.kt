@@ -54,4 +54,14 @@ class TimerDurationTest {
         assertEquals(.2f, Countdown(0L, pausedRemainingMs = 60_000L, totalMs = 300_000L).remainingFractionAt(9_999_999L)!!, 1e-4f)
         assertNull(Countdown(400_000L).remainingFractionAt(0L))
     }
+
+    @Test fun timerMentionsGateClocksCustomCountdownInAnyLanguage() {
+        listOf("Timer", "5 min timer", "Temporizador", "Minuteur", "टाइमर").forEach { assertEquals(it, true, mentionsTimer(it)) }
+        listOf("Timeline", "Stopwatch", null, "Countdown to launch").forEach { assertEquals(it, false, mentionsTimer(it)) }
+    }
+
+    @Test fun compactStatusDurationsAreLocalizedToo() {
+        assertEquals("12 min", compactLiveStatus("", null, "Llega en 12 minutos", ""))
+        assertEquals("9 min", compactLiveStatus("", null, "Ankunft in 9 Min.", ""))
+    }
 }
