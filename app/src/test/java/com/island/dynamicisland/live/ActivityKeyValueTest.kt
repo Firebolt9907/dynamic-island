@@ -67,3 +67,65 @@ class ActivityKeyValueTest {
         assertEquals(listOf(0, 2), primaryActionIndices(listOf("Stop", "Settings", "Pause")))
     }
 }
+
+class CategorySignificanceTest {
+    private fun activity(title: String, text: String = "", category: ActivityCategory? = null) = LiveUpdate(
+        "task", "App", title, text, "", "", null, null, false, null, emptyList(), category = category)
+
+    @Test fun workoutTelemetryDoesNotReopenButPausingDoes() {
+        val tracker = SignificantLiveUpdateTracker()
+        tracker.changedActivity(listOf(activity("Morning Run", "2.31 km · 5'42\"/km", ActivityCategory.WORKOUT)))
+        assertNull(tracker.changedActivity(listOf(activity("Morning Run", "2.40 km · 5'38\"/km", ActivityCategory.WORKOUT))))
+        assertEquals("task", tracker.changedActivity(listOf(activity("Run paused", "2.40 km", ActivityCategory.WORKOUT))))
+    }
+
+    @Test fun vpnServerLoadAndTimerTicksStayQuiet() {
+        val tracker = SignificantLiveUpdateTracker()
+        tracker.changedActivity(listOf(activity("Connected to US #4821", "Load 31%", ActivityCategory.VPN)))
+        assertNull(tracker.changedActivity(listOf(activity("Connected to US #4822", "Load 44%", ActivityCategory.VPN))))
+        val timer = activity("Timer", "04:59", ActivityCategory.TIMER).copy(countdown = Countdown(10_000L))
+        val other = SignificantLiveUpdateTracker()
+        other.changedActivity(listOf(timer))
+        assertNull(other.changedActivity(listOf(timer.copy(text = "04:58"))))
+        assertEquals("task", other.changedActivity(listOf(timer.copy(countdown = Countdown(0L, 5_000L)))))
+    }
+
+    @Test fun gateChangesReopenFlights() {
+        val tracker = SignificantLiveUpdateTracker()
+        tracker.changedActivity(listOf(activity("UA 1234 to SFO", "Gate B12 · Boards 5:55 PM", ActivityCategory.FLIGHT)))
+        assertNull(tracker.changedActivity(listOf(activity("UA 1234 to SFO", "Gate B12 · Boards 5:55 PM", ActivityCategory.FLIGHT))))
+        assertEquals("task", tracker.changedActivity(listOf(activity("UA 1234 to SFO", "Gate C3 · Boards 5:55 PM", ActivityCategory.FLIGHT))))
+    }
+}
+
+class CustomCountdownTest {
+    @Test fun pauseStateComesFromTheSourceControls() {
+        assertEquals(false, countdownPausedByActions(listOf("Pause", "+1:00")))
+        assertEquals(true, countdownPausedByActions(listOf("Resume", "Reset")))
+        assertEquals(true, countdownPausedByActions(listOf("Start", "Delete")))
+        assertEquals(false, countdownPausedByActions(emptyList()))
+    }
+
+    @Test fun pausedCountdownKeepsItsPostedRemainingTime() {
+        assertEquals(Countdown(50_000L), customCountdownClock(50_000L, 20_000L, paused = false))
+        val paused = customCountdownClock(50_000L, 20_000L, paused = true)
+        assertEquals(30_000L, paused.remainingAt(999_999L))
+    }
+}
+
+class CategoryOrderingTest {
+    @org.junit.After fun cleanup() = LiveUpdateRepository.clear()
+    private fun update(key: String, category: ActivityCategory? = null) = LiveUpdate(
+        key, "App", key, "", "", "", null, null, false, null, emptyList(), category = category)
+
+    @Test fun awaitedActivitiesLeadAndAmbientStatusTrails() {
+        LiveUpdateRepository.put("vpn", update("vpn", ActivityCategory.VPN))
+        LiveUpdateRepository.put("watch", update("watch").copy(stopwatch = Stopwatch(1000L)))
+        LiveUpdateRepository.put("generic", update("generic"))
+        LiveUpdateRepository.put("workout", update("workout", ActivityCategory.WORKOUT).copy(stopwatch = Stopwatch(1000L)))
+        LiveUpdateRepository.put("ride", update("ride", ActivityCategory.RIDE))
+        LiveUpdateRepository.put("nav", update("nav", ActivityCategory.NAVIGATION).copy(isNavigation = true))
+        assertEquals(listOf("nav", "ride", "workout", "generic", "watch", "vpn"),
+            LiveUpdateRepository.activities.value.map { it.key })
+    }
+}
