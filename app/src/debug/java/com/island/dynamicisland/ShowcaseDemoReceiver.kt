@@ -65,7 +65,8 @@ class ShowcaseDemoReceiver : BroadcastReceiver() {
 }
 
 private object Showcase {
-    val allScenes = listOf("agent", "sports", "nav", "transfer", "timer", "call", "ride", "multi")
+    val allScenes = listOf("agent", "sports", "nav", "transfer", "timer", "call", "ride",
+        "delivery", "flight", "workout", "recorder", "waze", "vpn", "multi")
 
     private const val AGENT = 1901
     private const val SPORTS = 1902
@@ -75,6 +76,12 @@ private object Showcase {
     private const val STOPWATCH = 1906
     private const val CALL = 1907
     private const val RIDE = 1908
+    private const val DELIVERY = 1909
+    private const val FLIGHT = 1910
+    private const val WORKOUT = 1911
+    private const val RECORDER = 1912
+    private const val WAZE = 1913
+    private const val VPN = 1914
 
     private val handler = Handler(Looper.getMainLooper())
     private val token = Any()
@@ -163,6 +170,39 @@ private object Showcase {
                     at(stepMs / 2) { ride(context, 70, "2 min", "Alex is 2 min away") }
                     stepMs
                 }
+                // The following fixtures are not promoted: they qualify only through the
+                // generic classifier (category, chronometer, text), like real third-party apps.
+                "delivery" -> {
+                    at(0) { delivery(context, "Your order is being prepared", "Sam will pick it up soon · Arrives 7:12 PM", 25) }
+                    at(stepMs / 2) { delivery(context, "Your Dasher is on the way", "Arrives in 9 min", 60) }
+                    at(stepMs) { delivery(context, "Your Dasher is nearby", "Arriving in 2 min", 90) }
+                    stepMs * 3 / 2
+                }
+                "flight" -> {
+                    at(0) { flight(context, "Boarding 5:55 PM · Gate B12", "Departs 6:25 PM · Seat 14C") }
+                    // A gate change is significant and reopens the card.
+                    at(stepMs) { flight(context, "Boarding 5:55 PM · Gate C3", "Gate changed · Departs 6:25 PM") }
+                    stepMs * 2
+                }
+                "workout" -> {
+                    at(0) { workout(context, "2.31 km · 5'42\"/km") }
+                    at(stepMs / 2) { workout(context, "2.36 km · 5'40\"/km") }
+                    stepMs
+                }
+                "recorder" -> {
+                    at(0) { recorder(context) }
+                    stepMs
+                }
+                "waze" -> {
+                    at(0) { waze(context, "Turn left onto Pine St", "800 ft · 12 min · 6:42 PM") }
+                    at(stepMs / 2) { waze(context, "Turn left onto Pine St", "300 ft · 12 min · 6:42 PM") }
+                    at(stepMs) { waze(context, "Slight right onto I-280 S", "0.8 mi · 11 min · 6:42 PM") }
+                    stepMs * 3 / 2
+                }
+                "vpn" -> {
+                    at(0) { vpn(context) }
+                    stepMs
+                }
                 "stopwatch" -> {
                     at(0) { stopwatch(context) }
                     stepMs
@@ -201,16 +241,18 @@ private object Showcase {
      * The synthetic record keeps this package so its resources and RemoteViews resolve.
      */
     private fun publish(context: Context, id: Int, sourcePackage: String, appName: String,
-        channel: String = "showcase", build: Notification.Builder.() -> Unit) {
+        channel: String = "showcase", promoted: Boolean = true, foregroundService: Boolean = false,
+        build: Notification.Builder.() -> Unit) {
         val launch = context.packageManager.getLaunchIntentForPackage(sourcePackage)
             ?: Intent(context, MainActivity::class.java)
         val notification = Notification.Builder(context, channel)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(PendingIntent.getActivity(context, id, launch, PendingIntent.FLAG_IMMUTABLE))
-            .addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
+            .apply { if (promoted) addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) }) }
             .apply(build)
             .build()
+            .apply { if (foregroundService) flags = flags or Notification.FLAG_FOREGROUND_SERVICE }
         val sbn = StatusBarNotification(context.packageName, context.packageName, id, null, Process.myUid(),
             Process.myPid(), 0, notification, Process.myUserHandle(), System.currentTimeMillis())
         val update = readLiveUpdate(context, sbn)?.copy(packageName = sourcePackage, appName = appName)
@@ -358,6 +400,77 @@ private object Showcase {
             setProgress(100, progress, false)
             critical(eta)
             addAction(action(context, "Contact"))
+        }
+
+    // DoorDash: an order's stage, ETA and progress, no promotion or critical text.
+    private fun delivery(context: Context, title: String, text: String, progress: Int) =
+        publish(context, DELIVERY, "com.dd.doordash", "DoorDash", promoted = false) {
+            setSmallIcon(Icon.createWithBitmap(textGlyph("D", 0xFFFF3008.toInt())))
+            setColor(0xFFFF3008.toInt())
+            setContentTitle(title)
+            setContentText(text)
+            setProgress(100, progress, false)
+            addAction(action(context, "Dismiss"))
+            addAction(action(context, "Contact Dasher"))
+            addAction(action(context, "Order details"))
+        }
+
+    // United: flight number, boarding time and gate.
+    private fun flight(context: Context, text: String, detail: String) =
+        publish(context, FLIGHT, "com.united.mobile.android", "United", promoted = false) {
+            setSmallIcon(Icon.createWithBitmap(textGlyph("✈", 0xFF5A9BFF.toInt())))
+            setColor(0xFF5A9BFF.toInt())
+            setContentTitle("UA 1234 to SFO")
+            setContentText(text)
+            setSubText(detail)
+            addAction(action(context, "Boarding pass"))
+        }
+
+    // Strava: a running session with an elapsed chronometer, distance and pace.
+    private fun workout(context: Context, text: String) =
+        publish(context, WORKOUT, "com.strava", "Strava", promoted = false, foregroundService = true) {
+            setSmallIcon(Icon.createWithBitmap(textGlyph("S", 0xFFFC4C02.toInt())))
+            setColor(0xFFFC4C02.toInt())
+            setContentTitle("Morning Run")
+            setContentText(text)
+            setUsesChronometer(true)
+            setWhen(System.currentTimeMillis() - 13 * 60_000L - 12_000L)
+            addAction(action(context, "Pause"))
+            addAction(action(context, "Finish"))
+        }
+
+    // Samsung Voice Recorder: a recording with a running clock.
+    private fun recorder(context: Context) =
+        publish(context, RECORDER, "com.sec.android.app.voicenote", "Voice Recorder", promoted = false, foregroundService = true) {
+            setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            setColor(0xFFFF453A.toInt())
+            setContentTitle("Recording")
+            setContentText("Interview 3")
+            setUsesChronometer(true)
+            setWhen(System.currentTimeMillis() - 42_000L)
+            addAction(action(context, "Pause"))
+            addAction(action(context, "Stop"))
+        }
+
+    // Waze: turn-by-turn guidance without CATEGORY_NAVIGATION, recognized by maneuver + distance.
+    private fun waze(context: Context, direction: String, text: String) =
+        publish(context, WAZE, "com.waze", "Waze", promoted = false, foregroundService = true) {
+            setSmallIcon(Icon.createWithBitmap(arrowGlyph(0xFF33CCFF.toInt())))
+            setColor(0xFF33CCFF.toInt())
+            setContentTitle(direction)
+            setContentText(text)
+            addAction(action(context, "Stop"))
+        }
+
+    // NordVPN: a connected session. Real VPN sources start hidden in Settings; the demo bypasses that.
+    private fun vpn(context: Context) =
+        publish(context, VPN, "com.nordvpn.android", "NordVPN", promoted = false, foregroundService = true) {
+            setSmallIcon(Icon.createWithBitmap(textGlyph("N", 0xFF4687FF.toInt())))
+            setColor(0xFF4687FF.toInt())
+            setContentTitle("Connected to United States #4821")
+            setContentText("VPN · Your connection is protected")
+            addAction(action(context, "Pause"))
+            addAction(action(context, "Disconnect"))
         }
 
     private data class Track(val title: String, val artist: String, val album: String, val durationMs: Long,

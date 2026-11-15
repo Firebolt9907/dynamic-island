@@ -90,6 +90,18 @@ class ActivityCategoryTest {
         ).forEach { (title, text) -> assertNull("$title / $text", classify(title, text)) }
     }
 
+    /** The debug showcase posts under this app's package, so its fixtures must classify without hints. */
+    @Test fun showcaseFixturesClassifyWithoutPackageHints() {
+        assertEquals(ActivityCategory.DELIVERY, classify("Your order is being prepared", "Sam will pick it up soon · Arrives 7:12 PM", progress = true, fgs = false))
+        assertEquals(ActivityCategory.DELIVERY, classify("Your Dasher is nearby", "Arriving in 2 min", progress = true, fgs = false))
+        assertEquals(ActivityCategory.FLIGHT, classify("UA 1234 to SFO", "Boarding 5:55 PM · Gate C3", sub = "Gate changed · Departs 6:25 PM", fgs = false))
+        assertEquals(ActivityCategory.WORKOUT, classify("Morning Run", "2.31 km · 5'42\"/km", chronometer = true))
+        assertEquals(ActivityCategory.RECORDING, classify("Recording", "Interview 3", chronometer = true))
+        assertEquals(ActivityCategory.NAVIGATION, classify("Slight right onto I-280 S", "0.8 mi · 11 min · 6:42 PM"))
+        assertEquals(ActivityCategory.VPN, classify("Connected to United States #4821", "VPN · Your connection is protected"))
+        assertEquals(ActivityCategory.RIDE, classify("Alex is 2 min away", "Gray Toyota Camry · 7ABC123", progress = true, fgs = false))
+    }
+
     @Test fun sportsStatLinesAreNotRecordingsOrWorkouts() {
         assertNull(classify("HAWK vs BEAR", "2:15 - 4th · D. Staley 5 REC, 50 YDS"))
         assertNull(classify("NYY 3 - 2 BOS", "Bottom 9th · 2-run homer"))
