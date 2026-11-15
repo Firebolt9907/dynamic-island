@@ -1447,12 +1447,12 @@ private fun openLiveActivity(context: android.content.Context, live: com.island.
     return openSourceApp(context, live.packageName.takeIf { it.isNotBlank() })
 }
 
-/** Keep interpolated grouping from invalidating the surrounding activity content. */
+/** Grouping frames are read in the companion's layout and layers, never in composition. */
 @Composable
 private fun PrimaryCompanionContent(live: com.island.dynamicisland.live.LiveUpdate,
                                     height: androidx.compose.ui.unit.Dp,
                                     grouped: Boolean, scoresOnly: Boolean, grouping: () -> Float) {
-    CompactLiveActivity(live, height, grouped, grouping = grouping(), scoresOnly = scoresOnly)
+    CompactLiveActivity(live, height, grouped, grouping = grouping, scoresOnly = scoresOnly)
 }
 
 /** Animation ticks must not recompose the expanded card, shared artwork, and indicator. */
@@ -1461,7 +1461,7 @@ private fun SharedSportsContent(score: com.island.dynamicisland.live.SportsScore
                                 height: androidx.compose.ui.unit.Dp, grouped: Boolean,
                                 celebration: SportsScoreChange?, scoresOnly: Boolean, cameraSplit: Boolean,
                                 expansion: () -> Float, grouping: () -> Float) {
-    CompactSportsLiveActivity(score, height, grouped, expansion(), celebration, grouping(), scoresOnly, cameraSplit)
+    CompactSportsLiveActivity(score, height, grouped, expansion, celebration, grouping, scoresOnly, cameraSplit)
 }
 
 /** The peek counts as gone once it is this small; the remaining spring tail is invisible. */

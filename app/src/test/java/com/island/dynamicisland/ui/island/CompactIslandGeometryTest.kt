@@ -123,4 +123,19 @@ class CompactIslandGeometryTest {
             }
         }
     }
+
+    @Test fun sportsScoreTypeIsNativeAtRestAndScaledOnlyWhileMoving() {
+        // Compact rest: typeset at the compact size, unscaled.
+        assertEquals(13f, SportsScoreType.baseSp(moving = false), 0f)
+        assertEquals(1f, SportsScoreType.scale(0f, SportsScoreType.baseSp(false)), 0f)
+        // Expanded rest: typeset at the expanded size, unscaled.
+        assertEquals(30f, SportsScoreType.baseSp(moving = true), 0f)
+        assertEquals(1f, SportsScoreType.scale(1f, SportsScoreType.baseSp(true)), 0f)
+        // In between, the rendered size matches the old per-frame font size, 13 + 17p.
+        for (p in listOf(0f, .01f, .25f, .5f, .75f, .99f, 1f)) {
+            assertEquals(13f + 17f * p, SportsScoreType.scale(p, 30f) * 30f, .0001f)
+        }
+        assertEquals(13f, SportsScoreType.sizeSp(-.2f), 0f)
+        assertEquals(30f, SportsScoreType.sizeSp(1.3f), 0f)
+    }
 }

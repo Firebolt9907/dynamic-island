@@ -61,7 +61,15 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.font.FontWeight
 import com.island.dynamicisland.ui.theme.IslandFontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.constrain
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.runtime.derivedStateOf
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.island.dynamicisland.live.compactLiveStatus
@@ -815,12 +823,13 @@ private fun LiveActivityActionButton(title: String, interactive: Boolean, corner
 }
 
 @Composable
-private fun TeamLogo(bitmap: android.graphics.Bitmap?, name: String?, size: Dp) {
+private fun TeamLogo(bitmap: android.graphics.Bitmap?, name: String?) {
+    // Sized by its parent's layout, so a growing logo is re-measured, not recomposed.
     if (bitmap != null) {
         Image(
             bitmap.asImageBitmap(),
             contentDescription = name,
-            modifier = Modifier.size(size).clip(RoundedCornerShape(size * .2f)),
+            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(percent = 20)),
             contentScale = androidx.compose.ui.layout.ContentScale.Fit
         )
     } else {
@@ -835,16 +844,19 @@ private fun TeamLogo(bitmap: android.graphics.Bitmap?, name: String?, size: Dp) 
 }
 
 /** Logo badges sit at the inner corner; score-only markers center beneath the number. */
-private fun Modifier.sportsPossession(score: SportsScore, side: Int, logo: Boolean = false, opacity: Float = 1f): Modifier {
+private fun Modifier.sportsPossession(score: SportsScore, side: Int, logo: Boolean = false,
+                                      opacity: () -> Float = { 1f }): Modifier {
     val possession = score.possession?.takeIf { it.team == side } ?: return this
     val team = if (side == 1) score.teamOne else score.teamTwo
-    val indicatorOpacity = opacity * if (score.possessionStale) .55f else 1f
+    val staleOpacity = if (score.possessionStale) .55f else 1f
     return this
         .semantics { contentDescription = "${team.orEmpty()}: " +
             (if (score.possessionStale) "Last known " else "") + possession.label }
         .drawWithContent {
             drawContent()
-            if (opacity > 0f && size.width > 0f && size.height > 0f) {
+            // Read in the draw phase so a fading marker only redraws.
+            val indicatorOpacity = opacity() * staleOpacity
+            if (indicatorOpacity > 0f && size.width > 0f && size.height > 0f) {
                 val radius = if (logo) minOf(5.dp.toPx(), size.minDimension * .17f) else 1.6.dp.toPx()
                 val x = if (logo) {
                     if (side == 1) size.width - radius * .65f else radius * .65f
@@ -860,63 +872,75 @@ private fun Modifier.sportsPossession(score: SportsScore, side: Int, logo: Boole
 /** The same two team groups stay mounted from camera pill to expanded corners. */
 @Composable
 internal fun CompactSportsLiveActivity(score: SportsScore, height: Dp, grouped: Boolean = false,
-                                      expansion: Float = 0f, celebration: SportsScoreChange? = null,
-                                      grouping: Float = if (grouped) 1f else 0f, scoresOnly: Boolean = false,
-                                      cameraSplit: Boolean = true) {
-    val p = expansion.coerceIn(0f, 1f)
+                                      expansion: () -> Float = { 0f }, celebration: SportsScoreChange? = null,
+                                      grouping: () -> Float = if (grouped) { { 1f } } else { { 0f } },
+                                      scoresOnly: Boolean = false, cameraSplit: Boolean = true) {
+    // Interpolation is read only in layout, layer and draw blocks: expansion and grouping frames
+    // re-place and redraw these teams without recomposing them.
+    fun p() = expansion().coerceIn(0f, 1f)
     val hideCompactLogos = scoresOnly && score.scoreOne.isNotBlank() && score.scoreTwo.isNotBlank()
-    val logoSize = androidx.compose.ui.unit.lerp(if (hideCompactLogos) 0.dp else height * .62f, 44.dp, p)
-    val edge = androidx.compose.ui.unit.lerp(height * (if (hideCompactLogos) .32f else .20f), 40.dp, p)
-    val teamHeight = androidx.compose.ui.unit.lerp(height, 104.dp, p)
+    fun logoSize(p: Float) = androidx.compose.ui.unit.lerp(if (hideCompactLogos) 0.dp else height * .62f, 44.dp, p)
+    fun edge(p: Float) = androidx.compose.ui.unit.lerp(height * (if (hideCompactLogos) .32f else .20f), 40.dp, p)
+    fun teamHeight(p: Float) = androidx.compose.ui.unit.lerp(height, 104.dp, p)
     val compactTeamsWidth = sportsScoreLeadingWidth(score, height, hideCompactLogos) + sportsScoreTrailingWidth(score, height, hideCompactLogos)
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val group = grouping.coerceIn(0f, 1f)
-        val cameraSideSpace = (sportsCameraSideSpace(maxWidth.value, edge.value,
-            compactTeamsWidth.value, p) * group).dp
-        androidx.compose.ui.layout.Layout(modifier = Modifier.fillMaxWidth().height(teamHeight)
-            .offset(y = sportsExpandedInset * p), content = {
+    // Genuine endpoint switches only: the ticker's compact clock, and which size the score is
+    // typeset at (native compact type at rest, expanded type scaled down while it moves).
+    val moving by remember(expansion) { derivedStateOf { p() > 0f } }
+    val compactTicker by remember(expansion) { derivedStateOf { p() < .99f } }
+    val scoreBaseSp = SportsScoreType.baseSp(moving)
+    Box(Modifier.fillMaxSize()) {
+        androidx.compose.ui.layout.Layout(modifier = Modifier.fillMaxWidth()
+            .layout { measurable, constraints ->
+                // Height(teamHeight), resolved per frame in the layout phase.
+                val h = constraints.constrainHeight(teamHeight(p()).roundToPx())
+                val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }
+            .offset { IntOffset(0, (sportsExpandedInset * p()).roundToPx()) }, content = {
             @Composable fun Team(leading: Boolean) {
                 val name = if (leading) score.teamOne else score.teamTwo
                 // A shared layout moves from a horizontal compact pair to a
                 // vertical logo/score stack without ever crossing the center status.
                 val logo = if (leading) score.teamOneLogo else score.teamTwoLogo
                 val value = if (leading) score.scoreOne else score.scoreTwo
+                val teamColor = Color(com.island.dynamicisland.live.readableTeamColor(
+                    if (leading) score.teamOneColor else score.teamTwoColor))
                 androidx.compose.ui.layout.Layout(content = {
-                    Box(Modifier.size(logoSize).graphicsLayer { alpha = if (hideCompactLogos) p else 1f }
+                    Box(Modifier.graphicsLayer { alpha = if (hideCompactLogos) p() else 1f }
                         .sportsPossession(score, if (leading) 1 else 2, logo = true)) {
-                        TeamLogo(logo, name, logoSize)
+                        TeamLogo(logo, name)
                     }
-                    NumericTickerText(value, modifier = if (hideCompactLogos) Modifier.sportsPossession(score,
-                        if (leading) 1 else 2, opacity = 1f - p) else Modifier,
-                        color = Color(com.island.dynamicisland.live.readableTeamColor(
-                        if (leading) score.teamOneColor else score.teamTwoColor)), fontSize = (13f + 17f * p).sp,
+                    NumericTickerText(value, modifier = (if (hideCompactLogos) Modifier.sportsPossession(score,
+                        if (leading) 1 else 2, opacity = { 1f - p() }) else Modifier)
+                        .scaledText { SportsScoreType.scale(p(), scoreBaseSp) },
+                        color = teamColor, fontSize = scoreBaseSp.sp,
                         fontWeight = FontWeight.Bold, fontFamily = IslandFontFamily,
-                        compact = p < .99f)
-                    Text(name.orEmpty(), color = Color(com.island.dynamicisland.live.readableTeamColor(
-                        if (leading) score.teamOneColor else score.teamTwoColor)), fontSize = 11.sp,
+                        compact = compactTicker)
+                    Text(name.orEmpty(), color = teamColor, fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold, maxLines = 1,
                         modifier = Modifier.graphicsLayer {
-                            alpha = p
-                            val radius = ExpandedContentMotion.blurRadiusDp(p).dp.toPx()
+                            alpha = p()
+                            val radius = ExpandedContentMotion.blurRadiusDp(p()).dp.toPx()
                             renderEffect = if (alpha > 0f && radius > .01f) BlurEffect(radius, radius, TileMode.Decal) else null
                             clip = false
                         })
                     val delta = if (leading) celebration?.deltaOne ?: 0 else celebration?.deltaTwo ?: 0
                     Text(if (delta > 0) "+$delta" else "", fontSize = 15.sp, lineHeight = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(com.island.dynamicisland.live.readableTeamColor(
-                            if (leading) score.teamOneColor else score.teamTwoColor)),
+                        fontWeight = FontWeight.Bold, color = teamColor,
                         modifier = Modifier.graphicsLayer {
                             val t = celebration?.progress?.value ?: 0f
-                            alpha = if (p < .99f) 0f else
+                            alpha = if (p() < .99f) 0f else
                                 (t / .18f).coerceIn(0f, 1f) * ((1f - t) / .3f).coerceIn(0f, 1f)
                             translationY = -10.dp.toPx() * t
                             scaleX = .8f + .2f * (t / .2f).coerceIn(0f, 1f)
                             scaleY = scaleX
                         })
                 }) { items, constraints ->
+                    val p = p()
+                    val teamHeight = teamHeight(p)
                     val loose = constraints.copy(minWidth = 0, minHeight = 0)
-                    val image = items[0].measure(loose)
+                    val logoPx = logoSize(p).roundToPx()
+                    val image = items[0].measure(loose.constrain(Constraints.fixed(logoPx, logoPx)))
                     val points = items[1].measure(loose)
                     val label = items[2].measure(loose)
                     val badge = items[3].measure(loose)
@@ -948,6 +972,11 @@ internal fun CompactSportsLiveActivity(score: SportsScore, height: Dp, grouped: 
             Box(Modifier.size(width = 4.dp, height = 1.5.dp)
                 .background(Color.White.copy(alpha = .45f), RoundedCornerShape(1.dp)))
         }) { items, constraints ->
+            val p = p()
+            val edge = edge(p)
+            val teamHeight = teamHeight(p)
+            val cameraSideSpace = (sportsCameraSideSpace(constraints.maxWidth.toDp().value, edge.value,
+                compactTeamsWidth.value, p) * grouping().coerceIn(0f, 1f)).dp
             val loose = constraints.copy(minWidth = 0, minHeight = 0)
             val first = items[0].measure(loose)
             val second = items[1].measure(loose)
@@ -968,17 +997,34 @@ internal fun CompactSportsLiveActivity(score: SportsScore, height: Dp, grouped: 
                 val separatorY = (height.toPx() - separator.height) / 2f
                 separator.placeWithLayer(separatorX.toInt(), separatorY.toInt()) {
                     alpha = if (score.scoreOne.isBlank() && score.scoreTwo.isBlank()) 0f
-                        else (if (hideCompactLogos && !cameraSplit) 1f else group) *
-                            (1f - p * 3f).coerceIn(0f, 1f)
+                        else (if (hideCompactLogos && !cameraSplit) 1f else grouping().coerceIn(0f, 1f)) *
+                            (1f - p() * 3f).coerceIn(0f, 1f)
                 }
             }
         }
     }
 }
 
+/**
+ * Lays out text typeset at a fixed size at [scale] of that size, scaled about its top-left, so a
+ * size animation re-places and redraws the text instead of re-measuring and recomposing it.
+ */
+private fun Modifier.scaledText(scale: () -> Float): Modifier = layout { measurable, _ ->
+    val placeable = measurable.measure(Constraints())
+    val s = scale()
+    layout((placeable.width * s).roundToInt(), (placeable.height * s).roundToInt()) {
+        placeable.placeWithLayer(0, 0) {
+            transformOrigin = TransformOrigin(0f, 0f)
+            scaleX = s
+            scaleY = s
+        }
+    }
+}
+
 @Composable
 internal fun CompactLiveActivity(live: LiveUpdate, height: Dp, grouped: Boolean = false,
-                                 grouping: Float = if (grouped) 1f else 0f, scoresOnly: Boolean = false) {
+                                 grouping: () -> Float = if (grouped) { { 1f } } else { { 0f } },
+                                 scoresOnly: Boolean = false) {
     if (live.sportsScore != null) {
         CompactSportsLiveActivity(live.sportsScore, height, grouped, grouping = grouping, scoresOnly = scoresOnly)
         return
