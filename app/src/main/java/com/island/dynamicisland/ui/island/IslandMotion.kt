@@ -1,6 +1,8 @@
 package com.island.dynamicisland.ui.island
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
@@ -19,6 +21,13 @@ internal class IslandMotion(private val scope: CoroutineScope) {
     val fraction: Float get() = dragProgress ?: progress.value
     val transfer = Animatable(0f)
     val pressScale = Animatable(1f)
+    /**
+     * Expanded content's own presence, independent of the silhouette. On collapse it leaves in
+     * ~150 ms, ahead of the shrinking card (iOS), instead of lingering and being cut by the
+     * outline; re-expansion brings it back from its current value. Compact elements ignore it.
+     */
+    val contentPresence = Animatable(1f)
+    private var presenceAnimation: Job? = null
     var returningFromCamera by mutableStateOf(false)
         private set
     private var scaleAnimation: Job? = null
@@ -75,6 +84,7 @@ internal class IslandMotion(private val scope: CoroutineScope) {
         pressActive = true
         previewActive = hasMedia || expanded
         if (expanded) return
+        showContent()
         mergingPair = mergePair || (mergingPair && transfer.value > 0f)
         secondary = fromSecondary || (secondary && transfer.value > 0f)
         mergingCompanions = mergeCompanions || mergingPair || (mergingCompanions && transfer.value > 0f)
@@ -114,6 +124,7 @@ internal class IslandMotion(private val scope: CoroutineScope) {
     fun expandAutomatically(fromSecondary: Boolean, mergeCompanions: Boolean) {
         automaticallyExpanded = true
         musicPeek = false
+        showContent()
         animation?.cancel()
         scaleAnimation?.cancel()
         dragProgress = null
@@ -135,6 +146,7 @@ internal class IslandMotion(private val scope: CoroutineScope) {
 
     fun peekMusic(fromSecondary: Boolean, mergeCompanions: Boolean, mergePair: Boolean) {
         automaticallyExpanded = false
+        showContent()
         animation?.cancel()
         scaleAnimation?.cancel()
         dragProgress = null
@@ -193,6 +205,7 @@ internal class IslandMotion(private val scope: CoroutineScope) {
         val current = dragProgress ?: return false
         val progressVelocity = velocity / distance.coerceAtLeast(1f)
         val collapse = !cancelled && current + progressVelocity * .12f < .72f
+        if (!collapse) showContent()
         animation?.cancel()
         animation = scope.launch {
             progress.snapTo(current)
@@ -210,6 +223,7 @@ internal class IslandMotion(private val scope: CoroutineScope) {
         pressActive = false
         expansionAllowed = false
         expanded = false
+        hideContent()
         scaleAnimation?.cancel()
         scaleAnimation = scope.launch { pressScale.animateTo(1f, reboundSpring) }
         val velocity = initialVelocity
@@ -217,6 +231,9 @@ internal class IslandMotion(private val scope: CoroutineScope) {
         animation = scope.launch {
             progress.snapTo(start)
             collapseWithCompanions(velocity)
+            // Compact now, so nothing shows; the next expansion reveals through its own stagger.
+            presenceAnimation?.cancel()
+            contentPresence.snapTo(1f)
             returningFromCamera = false
             secondary = false
             mergingCompanions = false
@@ -235,10 +252,12 @@ internal class IslandMotion(private val scope: CoroutineScope) {
         pressActive = false
         expansionAllowed = false
         expanded = false
+        presenceAnimation?.cancel()
         animation = scope.launch {
             progress.snapTo(0f)
             transfer.snapTo(0f)
             pressScale.snapTo(1f)
+            contentPresence.snapTo(1f)
             returningFromCamera = false
             secondary = false
             mergingCompanions = false
@@ -246,6 +265,17 @@ internal class IslandMotion(private val scope: CoroutineScope) {
             previewActive = false
             musicPeek = false
         }
+    }
+
+    private fun showContent() {
+        if (contentPresence.value == 1f && !contentPresence.isRunning) return
+        presenceAnimation?.cancel()
+        presenceAnimation = scope.launch { contentPresence.animateTo(1f, contentReturnSpec) }
+    }
+
+    private fun hideContent() {
+        presenceAnimation?.cancel()
+        presenceAnimation = scope.launch { contentPresence.animateTo(0f, contentExitSpec) }
     }
 
     /** Keep the outgoing selection mounted until its card and companions finish exiting. */
@@ -298,6 +328,9 @@ internal class IslandMotion(private val scope: CoroutineScope) {
 }
 
 private const val MERGE_INTENT_MS = 80
+/** Outgoing content drops quickly (decelerating), well before the silhouette finishes. */
+private val contentExitSpec = tween<Float>(ExpandedContentMotion.exitDurationMs, easing = LinearOutSlowInEasing)
+private val contentReturnSpec = tween<Float>(200, easing = FastOutSlowInEasing)
 private const val PEEK_GROWTH_AFTER_MERGE = .6f
 /** An unrequested peek eases in a little more gently than a held press, with less bounce. */
 private val peekSpring = IslandGrowth.spec(620, dampingRatio = .85f)

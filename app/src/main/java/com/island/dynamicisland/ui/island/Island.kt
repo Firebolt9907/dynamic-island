@@ -1005,9 +1005,14 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         (12f - 3f * ExpandedContentMotion.blurRadiusDp(p)).dp.toPx())
                     full.placeWithLayer(((width - full.width * contentScale) / 2f).roundToInt(),
                         ((height - contentEnvelopeHeight * contentScale) / 2f).roundToInt()) {
-                        scaleX = contentScale
-                        scaleY = contentScale
-                        alpha = reflow.contentAlpha(slots.primary)
+                        // Collapse: content blurs/fades with its rows and, independently, leaves
+                        // quickly while shrinking toward the camera (top-center).
+                        val presence = motion.contentPresence.value
+                        val exitScale = ExpandedContentMotion.exitScale(presence)
+                        scaleX = contentScale * exitScale
+                        scaleY = contentScale * exitScale
+                        translationX = ExpandedContentMotion.exitTranslationX(full.width * contentScale, presence)
+                        alpha = reflow.contentAlpha(slots.primary) * presence
                         // Placement already centers the scaled envelope. A center pivot would
                         // add a second (unscaledSize - scaledSize) / 2 offset down and right.
                         transformOrigin = TransformOrigin(0f, 0f)
