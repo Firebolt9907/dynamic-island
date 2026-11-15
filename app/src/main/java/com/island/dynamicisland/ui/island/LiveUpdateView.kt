@@ -99,6 +99,16 @@ internal fun IslandArtwork(np: NowPlaying?, live: LiveUpdate?, size: Dp, corner:
         Box(modifier.size(size), contentAlignment = Alignment.Center) {
             CaptureSymbol(live, size * .55f)
         }
+    } else if (live?.isNavigation == true && live.maneuver != null) {
+        // Like Maps' Live Activity: the next maneuver, rather than the app's logo.
+        Box(modifier.size(size), contentAlignment = Alignment.Center) {
+            ManeuverGlyph(live.maneuver, Color(live.accentColor), size = size * .78f)
+        }
+    } else if (live?.category == com.island.dynamicisland.live.ActivityCategory.RECORDING && live.customParts == null) {
+        // A recording reads as a red dot, matching screen recording.
+        Box(modifier.size(size), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(size * .42f).background(Color(0xFFFF453A), androidx.compose.foundation.shape.CircleShape))
+        }
     } else if (live == null) AlbumArt(np, size, corner, modifier, insetFraction, innerCorner, expandedArtwork, artworkExpansion) else Box(
         modifier.size(size), contentAlignment = Alignment.Center,
     ) {
@@ -166,14 +176,19 @@ internal fun compactLeadingWidth(live: LiveUpdate?, height: Dp, scoresOnly: Bool
 /** Only a plain status word becomes a glyph; timers, navigation, transfers and scores keep their own indicators. */
 private fun statusGlyph(live: LiveUpdate): com.island.dynamicisland.live.CompactStatusGlyph? =
     if (live.agents != null || live.countdown != null || live.stopwatch != null || live.isNavigation || live.transfer != null ||
-        live.customParts != null || live.sportsScore != null || live.screenCapture != null || live.isCall) null
+        live.customParts != null || live.sportsScore != null || live.screenCapture != null || live.isCall ||
+        live.keyValue != null) null
     else com.island.dynamicisland.live.compactStatusGlyph(live.status)
 
 @Composable
 private fun indicatorLabel(live: LiveUpdate): String = live.countdown?.let { countdownTime(it) } ?: live.stopwatch?.let { stopwatchTime(it) }
     ?: if (live.isNavigation) live.turnDistance ?: "Next turn"
     else if (live.transfer?.paused == true) "Paused"
-    else compactLiveStatus(live.status, live.progress, live.text, live.details)
+    else live.keyValue?.value?.let(::compactValue) ?: compactLiveStatus(live.status, live.progress, live.text, live.details)
+
+/** The compact trailing slot fits a short value; longer text ends with an ellipsis rather than widening the island. */
+internal fun compactValue(value: String, max: Int = 9): String =
+    value.trim().let { if (it.length <= max) it else it.take(max - 1).trimEnd() + "…" }
 
 @Composable
 internal fun compactIndicatorWidth(live: LiveUpdate?, height: Dp = 36.dp, scoresOnly: Boolean = false,
@@ -473,8 +488,13 @@ private fun ExpandedLiveUpdateContent(live: LiveUpdate, appear: () -> Float, int
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(live.appName, color = Color(0xFF8E8E93), fontSize = 10.sp, lineHeight = 13.sp,
                             modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (secondaryClock) live.stopwatch?.let { clock ->
+                        if (secondaryClock && live.stopwatch != null) live.stopwatch.let { clock ->
                             NumericTickerText(stopwatchTime(clock, active = stopwatchActive), enabled = stopwatchActive, color = Color(0xFFA5A5AD),
+                                fontSize = 13.sp, lineHeight = 17.sp, fontFamily = IslandFontFamily)
+                        } else live.secondaryValue?.let { value ->
+                            // Arrival time beside navigation, pace beside a workout.
+                            NumericTickerText(listOf(value.label, value.value).filter { it.isNotBlank() }.joinToString(" "),
+                                enabled = stopwatchActive, color = Color(0xFFA5A5AD),
                                 fontSize = 13.sp, lineHeight = 17.sp, fontFamily = IslandFontFamily)
                         }
                     }
@@ -507,6 +527,11 @@ private fun ExpandedLiveUpdateContent(live: LiveUpdate, appear: () -> Float, int
                         fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Medium,
                         fontFamily = IslandFontFamily, style = TextStyle(fontFeatureSettings = "tnum"),
                         modifier = Modifier.align(Alignment.CenterVertically).padding(start = 4.dp, end = 8.dp))
+                }
+                // ActivityKit-style trailing region: the key value large in the app's tint, its caption small.
+                if (live.countdown == null && live.transfer == null && !live.isNavigation && live.agents == null) {
+                    live.keyValue?.let { value -> ExpandedKeyValue(value, stopwatchActive,
+                        Modifier.align(Alignment.CenterVertically).padding(start = 8.dp, end = 8.dp)) }
                 }
             }
         }
@@ -738,6 +763,23 @@ private fun LiveActivityClock(clock: com.island.dynamicisland.live.Stopwatch,
 }
 
 @Composable
+private fun ExpandedKeyValue(value: com.island.dynamicisland.live.ActivityKeyValue, active: Boolean, modifier: Modifier) {
+    Column(modifier.widthIn(max = 132.dp), horizontalAlignment = Alignment.End) {
+        if (value.label.isNotBlank()) Text(value.label.uppercase(), color = Color(0xFF8E8E93), fontSize = 10.sp,
+            lineHeight = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .5.sp, maxLines = 1)
+        // Shrink long values rather than wrapping the trailing region.
+        val size = when {
+            value.value.length <= 6 -> 28.sp
+            value.value.length <= 9 -> 22.sp
+            else -> 17.sp
+        }
+        NumericTickerText(value.value, enabled = active, color = liveAccent, fontSize = size,
+            lineHeight = size * 1.2f, fontWeight = FontWeight.SemiBold, fontFamily = IslandFontFamily,
+            style = TextStyle(fontFeatureSettings = "tnum"))
+    }
+}
+
+@Composable
 private fun LiveActivityActionButton(title: String, interactive: Boolean, corner: Dp, inset: Dp,
                                      modifier: Modifier, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
@@ -746,15 +788,16 @@ private fun LiveActivityActionButton(title: String, interactive: Boolean, corner
         spring(dampingRatio = .65f, stiffness = 650f), label = "liveActionPress")
     val background by animateColorAsState(if (pressed && interactive) liveAccent.copy(alpha = .30f) else liveAccent.copy(alpha = .12f),
         label = "liveActionHighlight")
+    // Capsule buttons, like ActivityKit's.
     Box(modifier.graphicsLayer { scaleX = scale; scaleY = scale }
-        .clip(SquircleShape(corner, LocalIslandCornerSmoothing.current)).background(background)
+        .clip(RoundedCornerShape(percent = 50)).background(background)
         // Hidden controls must not intercept the compact island's hold gesture.
         .then(if (interactive) Modifier.clickable(interactionSource = interaction,
             indication = ripple(color = liveAccent), role = androidx.compose.ui.semantics.Role.Button,
             onClick = onClick) else Modifier)
-        .padding(inset), contentAlignment = Alignment.Center) {
-        Text(title, color = liveAccent, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        .padding(horizontal = inset + 4.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+        Text(title, color = liveAccent, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -973,7 +1016,9 @@ internal fun SecondaryActivityContent(np: NowPlaying?, live: LiveUpdate?, music:
     }
     androidx.compose.ui.layout.Layout(content = {
         IslandArtwork(np, if (music) null else live, height * (if (music) CompactArtworkFraction else compactLiveIconFraction), height * CompactArtworkFraction * CompactArtworkCornerFraction,
-            Modifier.graphicsLayer { alpha = if (music) transfer() else 1f }, liveIconInset = { 0f })
+            Modifier.graphicsLayer { alpha = if (music) transfer() else 1f }
+                .then(if (!music && live?.progress != null) Modifier.minimalProgressRing(live.progress, Color(live.accentColor), transfer)
+                    else Modifier), liveIconInset = { 0f })
         if (music) Equalizer(np?.let { Color(it.staticArtworkAccentColor).brightAccent() } ?: Color.White,
             np?.isPlaying == true, modifier = Modifier.size(height * CompactVisualizerWidthFraction, height * CompactVisualizerHeightFraction))
         else IslandIndicator(null, live, liveAccent, Modifier.graphicsLayer { alpha = transfer() })
@@ -995,6 +1040,28 @@ internal fun SecondaryActivityContent(np: NowPlaying?, live: LiveUpdate?, music:
             indicator.place(indicatorX.toInt(), (h - indicatorHeight) / 2)
         }
     }
+}
+
+/**
+ * iOS's minimal presentation wraps the glyph in its progress. The ring fades out as the
+ * bubble widens into its compact layout, where the trailing indicator carries the value.
+ */
+private fun Modifier.minimalProgressRing(progress: Float, tint: Color, transfer: () -> Float): Modifier = drawWithContent {
+    // Shrink the glyph inside the ring so the two never touch.
+    val ring = (1f - transfer().coerceIn(0f, 1f))
+    if (ring <= 0f) { drawContent(); return@drawWithContent }
+    val stroke = 2.dp.toPx()
+    val radius = size.minDimension / 2f + 3.dp.toPx() - stroke / 2f
+    val topLeft = androidx.compose.ui.geometry.Offset(center.x - radius, center.y - radius)
+    val arcSize = androidx.compose.ui.geometry.Size(radius * 2, radius * 2)
+    val glyphScale = 1f - .22f * ring
+    drawContext.transform.scale(glyphScale, glyphScale, center)
+    drawContent()
+    drawContext.transform.scale(1f / glyphScale, 1f / glyphScale, center)
+    drawArc(tint.copy(alpha = .28f * ring), 0f, 360f, false, topLeft, arcSize,
+        style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
+    drawArc(tint.copy(alpha = ring), -90f, 360f * progress.coerceIn(0f, 1f), false, topLeft, arcSize,
+        style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round))
 }
 
 /** A secondary agent bubble drops the logo: its counts alone, or just the leading glyph in a round bubble. */

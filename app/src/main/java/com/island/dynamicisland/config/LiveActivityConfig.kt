@@ -51,7 +51,9 @@ object LiveActivityConfig {
         }.getOrDefault(emptyList()))
     }
 
-    fun observe(context: Context, packageName: String, channelId: String, appName: String, title: String) {
+    /** [defaultEnabled] applies only to a newly seen source; a user's choice always wins. */
+    fun observe(context: Context, packageName: String, channelId: String, appName: String, title: String,
+                defaultEnabled: Boolean = true) {
         init(context)
         val key = liveActivitySourceKey(packageName, channelId)
         val previous = mutable.value.firstOrNull { it.key == key }
@@ -59,7 +61,7 @@ object LiveActivityConfig {
         // Chatty timers must not rewrite preferences on every notification update.
         if (previous != null && previous.appName == appName && previous.title == title &&
             now >= previous.lastSeen && now - previous.lastSeen < 60_000) return
-        val source = LiveActivitySource(packageName, channelId, appName, title, now)
+        val source = LiveActivitySource(packageName, channelId, appName, title, now, enabled = defaultEnabled)
         mutable.value = rememberLiveActivitySource(mutable.value, source)
         save()
     }

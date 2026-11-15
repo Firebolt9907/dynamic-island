@@ -101,7 +101,9 @@ class MediaNotificationListener : NotificationListenerService(), MediaCommands {
     private fun publishLiveActivity(sbn: StatusBarNotification, remember: Boolean) {
         val update = runCatching { readLiveUpdate(this, sbn) }.getOrNull()
         if (update != null && remember) {
-            LiveActivityConfig.observe(this, sbn.packageName, sbn.notification.channelId, update.appName, update.title)
+            // Connection status is ambient: list VPN sources in Settings, but start them hidden.
+            LiveActivityConfig.observe(this, sbn.packageName, sbn.notification.channelId, update.appName, update.title,
+                defaultEnabled = update.category != com.island.dynamicisland.live.ActivityCategory.VPN)
         }
         LiveUpdateRepository.put(sbn.key, update?.takeIf {
             LiveActivityConfig.isEnabled(sbn.packageName, sbn.notification.channelId)

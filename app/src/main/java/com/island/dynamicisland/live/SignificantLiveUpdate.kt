@@ -7,6 +7,15 @@ internal fun significantLiveUpdateKey(update: LiveUpdate): String {
         return (listOf(AgentSignaturePrefix) + agents.attentionThreads.sorted()).joinToString("\n")
     }
     if (update.isNavigation) return navigationDirectionKey(update.title)
+    // Sessions whose text ticks continuously (pace, elapsed time, server load) only
+    // reopen on a state change such as pausing; a timer reopens when paused or resumed.
+    when (update.category) {
+        ActivityCategory.WORKOUT, ActivityCategory.RECORDING ->
+            return "${update.category.name.lowercase(java.util.Locale.ROOT)}:${activityStage(update).orEmpty()}"
+        ActivityCategory.VPN -> return "vpn"
+        ActivityCategory.TIMER -> return "timer:${update.countdown?.pausedRemainingMs != null}:${activityStage(update).orEmpty()}"
+        else -> Unit
+    }
     update.sportsScore?.let { score ->
         // ESPN rotates leader panels and game context. Only actual scoreboard
         // changes should reopen the sports card, regardless of notification text.

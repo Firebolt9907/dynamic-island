@@ -42,6 +42,12 @@ data class LiveUpdate(
     val callAvatar: Bitmap? = null,
     val transfer: TransferActivity? = null,
     val agents: AgentActivity? = null,
+    /** Semantic category for presentation and ordering; null for dedicated or unknown activities. */
+    val category: ActivityCategory? = null,
+    /** The single most important value (ETA, gate, distance), shown trailing like ActivityKit. */
+    val keyValue: ActivityKeyValue? = null,
+    val secondaryValue: ActivityKeyValue? = null,
+    val maneuver: NavigationManeuver? = null,
 )
 
 object LiveUpdateRepository {
@@ -54,12 +60,19 @@ object LiveUpdateRepository {
     val activities: StateFlow<List<LiveUpdate>> = listState.asStateFlow()
     val current: StateFlow<LiveUpdate?> = state.asStateFlow()
 
+    // Things the user is actively waiting on lead; ambient status (VPN, hotspot) trails.
+    // Uncategorized activities keep their previous relative order.
     private fun priority(u: LiveUpdate): Int = when {
         u.isCall -> -1
         u.isNavigation || u.packageName == "com.google.android.apps.maps" -> 0
-        u.stopwatch == null -> 1
-        u.stopwatch.startedAtElapsedMs != null -> 2
-        else -> 3
+        u.category == ActivityCategory.RIDE || u.category == ActivityCategory.DELIVERY ||
+            u.category == ActivityCategory.FLIGHT -> 1
+        u.countdown != null || u.category == ActivityCategory.TIMER || u.screenCapture != null ||
+            u.category == ActivityCategory.RECORDING || u.category == ActivityCategory.WORKOUT -> 2
+        u.category?.isAmbient == true || u.isHotspot -> 6
+        u.stopwatch == null -> 3
+        u.stopwatch.startedAtElapsedMs != null -> 4
+        else -> 5
     }
 
     fun put(key: String, update: LiveUpdate?, now: Long = System.currentTimeMillis()) {
@@ -130,8 +143,32 @@ private fun notificationTransfer(sbn: StatusBarNotification): TransferActivity? 
     )
 }
 
+/** Generic structured and text signals, as plain data for [classifyOngoingActivity]. */
+internal fun ongoingSignals(sbn: StatusBarNotification, appName: String = "", customCountdown: Boolean = false): OngoingNotificationSignals {
+    val n = sbn.notification
+    val extras = n.extras
+    fun text(key: String) = extras.getCharSequence(key)?.toString()?.trim().orEmpty()
+    val chronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) && n.`when` > 0L
+    val countDown = chronometer && extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN) &&
+        n.`when` > System.currentTimeMillis()
+    return OngoingNotificationSignals(
+        packageName = sbn.packageName, category = n.category,
+        title = text(Notification.EXTRA_TITLE), text = text(Notification.EXTRA_TEXT),
+        bigText = text(Notification.EXTRA_BIG_TEXT), subText = text(Notification.EXTRA_SUB_TEXT),
+        lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).orEmpty().map { it.toString() },
+        criticalText = if (Build.VERSION.SDK_INT >= 36) n.shortCriticalText?.toString().orEmpty() else "",
+        appName = appName,
+        foregroundService = n.flags and Notification.FLAG_FOREGROUND_SERVICE != 0,
+        chronometer = chronometer, chronometerCountDown = countDown,
+        hasProgress = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0) > 0,
+        customCountdown = customCountdown,
+        actions = n.actions.orEmpty().mapNotNull { it.title?.toString() },
+    )
+}
+
 /** Check if this notification is an ongoing foreground task (timer, ride, order) or a final game score. */
-fun isLiveUpdate(sbn: StatusBarNotification, sportsFinal: Boolean = false, metricStopwatch: Boolean = false): Boolean {
+fun isLiveUpdate(sbn: StatusBarNotification, sportsFinal: Boolean = false, metricStopwatch: Boolean = false,
+                 category: ActivityCategory? = null): Boolean {
     val n = sbn.notification
     val isMedia = n.extras.containsKey(Notification.EXTRA_MEDIA_SESSION) ||
         n.extras.getString(Notification.EXTRA_TEMPLATE) == "android.app.Notification\$MediaStyle"
@@ -180,7 +217,10 @@ fun isLiveUpdate(sbn: StatusBarNotification, sportsFinal: Boolean = false, metri
     val extras = n.extras
     if (extras.getBoolean("android.requestPromotedOngoing", false)) return true
     if (extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0) > 0) return true
-    return Build.VERSION.SDK_INT >= 36 && n.shortCriticalText?.isNotEmpty() == true
+    if (Build.VERSION.SDK_INT >= 36 && n.shortCriticalText?.isNotEmpty() == true) return true
+    // Recognized rides, orders, flights, timers, workouts, recordings and VPN sessions.
+    // Sticky service boilerplate is already rejected by the classifier.
+    return category != null
 }
 
 fun readLiveUpdate(context: Context, sbn: StatusBarNotification): LiveUpdate? {
@@ -212,7 +252,16 @@ fun readLiveUpdate(context: Context, sbn: StatusBarNotification): LiveUpdate? {
     // paused with AUTO_CANCEL. Read its typed clock before applying eligibility.
     val isCall = isOngoingCallNotification(sbn)
     val clock = if (isCall) null else readNotificationClock(context, n)
-    if (!isLiveUpdate(sbn, sportsFinal = isSportsFinal, metricStopwatch = clock?.stopwatch != null)) return null
+    // Clock's timer is a custom layout with a count-down Chronometer and no typed clock.
+    val customCountdown = if (sbn.isOngoing && custom != null && clock == null && !isCall && sportsScore == null &&
+        (n.category == Notification.CATEGORY_ALARM || listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT)
+            .any { n.extras.getCharSequence(it)?.contains("timer", ignoreCase = true) == true })) {
+        readCustomCountdown(context, custom)
+    } else null
+    // Categories only qualify ongoing notifications; skip the text scan for everything else.
+    val category = if (isCall || sportsScore != null || !sbn.isOngoing) null
+        else classifyOngoingActivity(ongoingSignals(sbn, customCountdown = customCountdown != null))
+    if (!isLiveUpdate(sbn, sportsFinal = isSportsFinal, metricStopwatch = clock?.stopwatch != null, category = category)) return null
 
     val extras = n.extras
     val pm = context.packageManager
@@ -230,7 +279,7 @@ fun readLiveUpdate(context: Context, sbn: StatusBarNotification): LiveUpdate? {
     val title = if (isCall) ongoingCallHeading(app, callPerson?.name?.toString(),
         text(Notification.EXTRA_TITLE), text(Notification.EXTRA_TEXT))
     else text(Notification.EXTRA_TITLE).ifBlank {
-        sportsScore?.summaryTitle ?: clock?.label.orEmpty().ifBlank { app }
+        sportsScore?.summaryTitle ?: clock?.label.orEmpty().ifBlank { customCountdown?.label.orEmpty().ifBlank { app } }
     }
     val content = liveUpdateText(title, text(Notification.EXTRA_TEXT), text(Notification.EXTRA_BIG_TEXT),
         extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() }.orEmpty(),
@@ -247,7 +296,7 @@ fun readLiveUpdate(context: Context, sbn: StatusBarNotification): LiveUpdate? {
     val status = if (isHotspot) hotspotCompactStatus(listOf(body, content.detail)) else if (isCall) "In call" else shortText.ifBlank { sportsScore?.formattedScore.orEmpty() }
     val primaryIcon = sportsScore?.teamOneLogo ?: runCatching { n.smallIcon?.loadDrawable(context)?.toBitmap(96, 96) }.getOrNull()
     fun displayText(value: String) = if (transfer != null) stripTransferPercentage(value) else value
-    return LiveUpdate(sbn.key, app, displayText(title).ifBlank { transfer?.label ?: app }, displayText(body), displayText(content.detail),
+    val parsed = LiveUpdate(sbn.key, app, displayText(title).ifBlank { transfer?.label ?: app }, displayText(body), displayText(content.detail),
         displayText(status),
         primaryIcon,
         if (indeterminate) null else if (max > 0) (value.toFloat() / max).coerceIn(0f, 1f) else transfer?.progress,
@@ -290,4 +339,29 @@ fun readLiveUpdate(context: Context, sbn: StatusBarNotification): LiveUpdate? {
                 listOf(title, body).any { it.contains("record", ignoreCase = true) }) ScreenCaptureKind.RECORDING
             else ScreenCaptureKind.SHARING
         } else null)
+    // Dedicated presentations (hotspot, transfer, capture, agents) keep their own layout.
+    val activityCategory = category.takeUnless {
+        isHotspot || transfer != null || parsed.screenCapture != null || parsed.agents != null
+    }
+    val customClock = customCountdown?.let {
+        val postedElapsed = android.os.SystemClock.elapsedRealtime() - (System.currentTimeMillis() - sbn.postTime)
+        customCountdownClock(it.deadlineElapsedMs, postedElapsed, countdownPausedByActions(parsed.actions.map(LiveAction::title)))
+    }
+    val navigation = parsed.isNavigation || activityCategory == ActivityCategory.NAVIGATION
+    return parsed.copy(
+        // ActivityKit shows at most two buttons; housekeeping actions yield to task controls.
+        actions = if (isCall) parsed.actions
+            else primaryActionIndices(parsed.actions.map(LiveAction::title)).map { parsed.actions[it] },
+        countdown = parsed.countdown ?: customClock,
+        // The custom layout only hosted the timer; the island draws the countdown itself.
+        customContent = if (customClock != null && parsed.customParts == null) null else parsed.customContent,
+        category = activityCategory,
+        isNavigation = navigation,
+        turnDistance = if (navigation) nextTurnDistance(
+            status, title, text(Notification.EXTRA_TEXT), text(Notification.EXTRA_BIG_TEXT),
+        ) else null,
+        maneuver = if (navigation) navigationManeuver(title, text(Notification.EXTRA_TEXT), text(Notification.EXTRA_BIG_TEXT)) else null,
+        keyValue = activityKeyValue(activityCategory, parsed.title, parsed.text, parsed.details, parsed.status),
+        secondaryValue = activitySecondaryValue(activityCategory, parsed.title, parsed.text, parsed.details),
+    )
 }

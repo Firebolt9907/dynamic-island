@@ -329,3 +329,72 @@ internal fun AgentThreadList(threads: List<AgentThread>, accent: Color, active: 
         }
     }
 }
+
+/**
+ * A turn arrow like Maps' Live Activity, drawn from the parsed maneuver so it stays crisp
+ * and tints with the app's accent. Geometry is authored in a 24-unit box.
+ */
+@Composable
+internal fun ManeuverGlyph(maneuver: com.island.dynamicisland.live.NavigationManeuver, tint: Color,
+                           modifier: Modifier = Modifier, size: Dp = 24.dp) {
+    Canvas(modifier.size(size).semantics { contentDescription = maneuverDescription(maneuver) }) {
+        val u = this.size.minDimension / 24f
+        val stroke = Stroke(width = 2.6f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        fun p(x: Float, y: Float) = Offset(x * u, y * u)
+        fun arrow(path: Path, tipX: Float, tipY: Float, angleDeg: Float) {
+            drawPath(path, tint, style = stroke)
+            // Arrowhead: two short strokes back from the tip, either side of the travel direction.
+            val rad = Math.toRadians(angleDeg.toDouble())
+            for (side in listOf(-1, 1)) {
+                val a = rad + side * Math.toRadians(145.0)
+                drawLine(tint, p(tipX, tipY), p(tipX + 5.5f * kotlin.math.cos(a).toFloat(), tipY + 5.5f * kotlin.math.sin(a).toFloat()),
+                    2.6f * u, StrokeCap.Round)
+            }
+        }
+        fun path(block: Path.() -> Unit) = Path().apply(block)
+        // Angles: 0 = right, -90 = up, 180 = left.
+        when (maneuver) {
+            com.island.dynamicisland.live.NavigationManeuver.STRAIGHT ->
+                arrow(path { moveTo(12f * u, 21f * u); lineTo(12f * u, 4f * u) }, 12f, 4f, -90f)
+            com.island.dynamicisland.live.NavigationManeuver.LEFT, com.island.dynamicisland.live.NavigationManeuver.SHARP_LEFT ->
+                arrow(path { moveTo(15f * u, 21f * u); lineTo(15f * u, 12f * u); quadraticTo(15f * u, 8f * u, 11f * u, 8f * u); lineTo(4f * u, 8f * u) }, 4f, 8f, 180f)
+            com.island.dynamicisland.live.NavigationManeuver.RIGHT, com.island.dynamicisland.live.NavigationManeuver.SHARP_RIGHT ->
+                arrow(path { moveTo(9f * u, 21f * u); lineTo(9f * u, 12f * u); quadraticTo(9f * u, 8f * u, 13f * u, 8f * u); lineTo(20f * u, 8f * u) }, 20f, 8f, 0f)
+            com.island.dynamicisland.live.NavigationManeuver.SLIGHT_LEFT ->
+                arrow(path { moveTo(14f * u, 21f * u); lineTo(14f * u, 13f * u); lineTo(6f * u, 5f * u) }, 6f, 5f, -135f)
+            com.island.dynamicisland.live.NavigationManeuver.SLIGHT_RIGHT, com.island.dynamicisland.live.NavigationManeuver.EXIT ->
+                arrow(path { moveTo(10f * u, 21f * u); lineTo(10f * u, 13f * u); lineTo(18f * u, 5f * u) }, 18f, 5f, -45f)
+            com.island.dynamicisland.live.NavigationManeuver.MERGE -> {
+                drawLine(tint.copy(alpha = .5f), p(6f, 21f), p(6f, 12f), 2.6f * u, StrokeCap.Round)
+                arrow(path { moveTo(17f * u, 21f * u); lineTo(17f * u, 15f * u); quadraticTo(17f * u, 11f * u, 12f * u, 8f * u); lineTo(12f * u, 4f * u) }, 12f, 4f, -90f)
+            }
+            com.island.dynamicisland.live.NavigationManeuver.U_TURN ->
+                arrow(path { moveTo(16f * u, 21f * u); lineTo(16f * u, 10f * u); arcTo(androidx.compose.ui.geometry.Rect(8f * u, 6f * u, 16f * u, 14f * u), 0f, -180f, false); lineTo(8f * u, 16f * u) }, 8f, 16f, 90f)
+            com.island.dynamicisland.live.NavigationManeuver.ROUNDABOUT -> {
+                drawCircle(tint, 4.5f * u, p(12f, 10f), style = stroke)
+                arrow(path { moveTo(12f * u, 21f * u); lineTo(12f * u, 14.5f * u) }, 12f, 14.5f, -90f)
+                arrow(path { moveTo(15.2f * u, 6.8f * u); lineTo(19f * u, 3f * u) }, 19f, 3f, -45f)
+            }
+            com.island.dynamicisland.live.NavigationManeuver.ARRIVE -> {
+                drawCircle(tint, 6.5f * u, p(12f, 10f), style = stroke)
+                drawCircle(tint, 2.4f * u, p(12f, 10f))
+                drawLine(tint, p(12f, 16.5f), p(12f, 21f), 2.6f * u, StrokeCap.Round)
+            }
+        }
+    }
+}
+
+private fun maneuverDescription(maneuver: com.island.dynamicisland.live.NavigationManeuver) = when (maneuver) {
+    com.island.dynamicisland.live.NavigationManeuver.STRAIGHT -> "Continue straight"
+    com.island.dynamicisland.live.NavigationManeuver.LEFT -> "Turn left"
+    com.island.dynamicisland.live.NavigationManeuver.RIGHT -> "Turn right"
+    com.island.dynamicisland.live.NavigationManeuver.SLIGHT_LEFT -> "Slight left"
+    com.island.dynamicisland.live.NavigationManeuver.SLIGHT_RIGHT -> "Slight right"
+    com.island.dynamicisland.live.NavigationManeuver.SHARP_LEFT -> "Sharp left"
+    com.island.dynamicisland.live.NavigationManeuver.SHARP_RIGHT -> "Sharp right"
+    com.island.dynamicisland.live.NavigationManeuver.U_TURN -> "U-turn"
+    com.island.dynamicisland.live.NavigationManeuver.MERGE -> "Merge"
+    com.island.dynamicisland.live.NavigationManeuver.EXIT -> "Take the exit"
+    com.island.dynamicisland.live.NavigationManeuver.ROUNDABOUT -> "Roundabout"
+    com.island.dynamicisland.live.NavigationManeuver.ARRIVE -> "Arrive at destination"
+}
