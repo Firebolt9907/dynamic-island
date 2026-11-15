@@ -1311,9 +1311,12 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
             // Removed side activities stay drawn while they merge back into the pill's end cap.
             departingShown.forEach { activityKey ->
                 key(activityKey) {
+                    val music = activityKey == IslandActivities.MUSIC
                     DepartingActivityBubble(placementMotion, activityKey, collapsedH,
-                        if (activityKey == IslandActivities.MUSIC) musicEdge else neutralEdge) {
-                        SecondaryActivityContent(np ?: departedMusic.value, departingContent[activityKey],
+                        if (music) musicEdge else neutralEdge) {
+                        // Without its retained activity, a live bubble merges back empty rather
+                        // than falling through to music artwork.
+                        if (music || departingContent[activityKey] != null) SecondaryActivityContent(np ?: departedMusic.value, departingContent[activityKey],
                             activityKey == IslandActivities.MUSIC, collapsedH,
                             { placementMotion.frame(activityKey, ActivityPlacement(0f, 0f, 0f, 0f)).detail },
                             scoresOnly = scoresOnly)
