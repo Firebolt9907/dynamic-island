@@ -916,16 +916,11 @@ internal fun CompactSportsLiveActivity(score: SportsScore, height: Dp, grouped: 
                         compact = compactTicker)
                     Text(name.orEmpty(), color = teamColor, fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold, maxLines = 1,
-                        // Reveals with the expanded rows (the status beside it is row 0) instead of
-                        // ahead of them. This layer already travels with its team, so only the
-                        // row's opacity, softness and scale apply, not its vertical travel.
                         modifier = Modifier.graphicsLayer {
-                            val reveal = ExpandedContentMotion.rowReveal(p(), 0)
-                            alpha = reveal
-                            transformOrigin = TeamNameRevealOrigin
-                            scaleX = ExpandedContentMotion.rowScale(reveal)
-                            scaleY = scaleX
-                            renderEffect = if (reveal > 0f) BlurEffects.decal(ExpandedContentMotion.rowBlurDp(reveal).dp.toPx()) else null
+                            val p = p()
+                            alpha = p
+                            val radius = ExpandedContentMotion.blurRadiusDp(p).dp.toPx()
+                            renderEffect = if (alpha > 0f) BlurEffects.decal(radius) else null
                             clip = false
                         })
                     val delta = if (leading) celebration?.deltaOne ?: 0 else celebration?.deltaTwo ?: 0
@@ -1008,9 +1003,6 @@ internal fun CompactSportsLiveActivity(score: SportsScore, height: Dp, grouped: 
         }
     }
 }
-
-/** Team names grow away from the logo and score above them, like expanded rows. */
-private val TeamNameRevealOrigin = TransformOrigin(.5f, 0f)
 
 /**
  * Lays out text typeset at a fixed size at [scale] of that size, scaled about its top-left, so a
