@@ -40,32 +40,44 @@ private val boilerplate = rx(
         "\\bservice (?:is )?(?:running|active|enabled)\\b|\\btap (?:here )?(?:to|for) (?:more|learn|see|view|manage|stop|hide|" +
         "turn off|disable|change|configure|open settings)\\b|\\bbattery (?:optimi[sz]ation|saver|usage)\\b|\\busing battery\\b|" +
         "\\bdisplaying over other apps\\b|\\bchecking for (?:new )?(?:messages|mail|updates|notifications)\\b|" +
-        "\\blistening for\\b|\\bmonitoring\\b|\\bprotection (?:is )?(?:on|active|enabled)\\b|\\bscanning\\b|" +
+        "\\blistening for\\b|\\bprotection (?:is )?(?:on|active|enabled)\\b|\\bscanning\\b|" +
         "\\bwaiting for (?:network|connection|wi-?fi)\\b|\\bnotification (?:service|listener)\\b|\\bsync(?:ing)? (?:is )?(?:on|enabled)\\b"
 )
+
+/**
+ * "Monitoring" is boilerplate for most services, but a workout reports "heart rate monitoring"
+ * beside its running clock. It only vetoes text that isn't an active workout session.
+ */
+private val softBoilerplate = rx("\\bmonitoring\\b")
 
 /** Advertising copy can mention food, minutes and orders without describing an order. */
 private val marketing = rx("\\b(?:\\d+ ?% off|deals?|promo(?:tion)?s?|discount|coupon|offers?|sale|order now|try (?:it|now)|free delivery on|limited time)\\b")
 
-private val durationEta = rx("(?<![\\p{L}\\p{N}.,])\\d+(?:[.,]\\d+)?\\s*(?:minutes?|mins?|hours?|hrs?|h)\\b(?!\\s*(?:ago|left of))")
+private val durationEta = rx("(?<![\\p{L}\\p{N}.,])\\d+(?:[.,]\\d+)?\\s*(?:minutes?|mins?|hours?|hrs?|h\\b|" +
+    (LocalizedTerms.minutes + LocalizedTerms.hours).joinToString("|") + ")(?![\\p{L}\\p{M}])(?!\\s*(?:ago|left of))")
 private val clockTime = rx("\\b(?:[01]?\\d|2[0-3]):[0-5]\\d(?:\\s*[ap]\\.?\\s?m\\.?)?(?![\\d:])")
 private val minAway = rx("\\b\\d+\\s*(?:minutes?|mins?)\\s+away\\b")
 
-private val deliveryNoun = rx("\\b(?:your )?(?:order|delivery|courier|dasher|shopper|groceries|grocery|food|meal|parcel|package)\\b")
+private val deliveryNoun = rx("\\b(?:your )?(?:order|delivery|courier|dasher|shopper|groceries|grocery|food|meal|parcel|package)\\b|" +
+    LocalizedTerms.words(LocalizedTerms.order + LocalizedTerms.courier))
 private val deliveryStage = rx(
     "\\b(?:preparing|being prepared|picked up|picking up|on (?:the|its|their|his|her) way|out for delivery|arriving|almost (?:there|here)|" +
         "nearby|heading (?:to you|your way|to your)|shopping|checking out|ready for pickup|dropping off|is here|has arrived|" +
-        "arrives?|estimated|eta|order (?:confirmed|received|accepted))\\b"
+        "arrives?|estimated|eta|order (?:confirmed|received|accepted))\\b|" +
+        LocalizedTerms.words(LocalizedTerms.onTheWay + LocalizedTerms.arriving + LocalizedTerms.arrived + LocalizedTerms.preparing)
 )
 private val rideNoun = rx(
-    "\\b(?:driver|your ride|your trip|trip to|pickup|pick-up|pick up|picking you up|drop-?off|your car|vehicle|cab|taxi|rider)\\b"
+    "\\b(?:driver|your ride|your trip|trip to|pickup|pick-up|pick up|picking you up|drop-?off|your car|vehicle|cab|taxi|rider)\\b|" +
+        LocalizedTerms.words(LocalizedTerms.driver)
 )
 private val rideStage = rx(
     "\\b(?:arriving|on (?:the|their|his|her) way|is here|has arrived|en route|heading to|almost there|arrives?|arrival|" +
-        "eta|meet (?:your driver|at)|finding (?:your|a) (?:driver|ride))\\b"
+        "eta|meet (?:your driver|at)|finding (?:your|a) (?:driver|ride))\\b|" +
+        LocalizedTerms.words(LocalizedTerms.onTheWay + LocalizedTerms.arriving + LocalizedTerms.arrived)
 )
-private val flightNoun = rx("\\bflight\\b|\\bboarding (?:pass|now|begins|starts|at|in|soon)\\b|\\bgate\\s+[A-Z]?\\d{1,3}[A-Z]?\\b")
-private val gate = rx("\\bgate\\s+[A-Z]?\\d{1,3}[A-Z]?\\b")
+private val gateWord = "(?:gate|" + LocalizedTerms.gate.joinToString("|") + ")"
+private val flightNoun = rx("\\bflight\\b|\\bboarding (?:pass|now|begins|starts|at|in|soon)\\b|(?<![\\p{L}])$gateWord\\s+[A-Z]?\\d{1,3}[A-Z]?\\b")
+private val gate = rx("(?<![\\p{L}])$gateWord\\s+[A-Z]?\\d{1,3}[A-Z]?\\b")
 private val flightState = rx("\\b(?:on time|delayed|cancell?ed|boarding|departs?|departing|departure|takes? off|lands?|landing)\\b")
 /** IATA flight numbers are uppercase; matching case-sensitively keeps "in 25" from qualifying. */
 private val flightNumber = Regex("\\b(?:[A-Z]{2}|[A-Z]\\d|\\d[A-Z])\\s?\\d{1,4}\\b")
@@ -83,14 +95,15 @@ private val workoutMetric = rx(
     "\\bpace\\b|/\\s?(?:km|mi)\\b|\\bbpm\\b|\\bkcal\\b|\\bcalories\\b|\\bheart rate\\b|" +
         "(?<![\\p{L}\\p{N}.,])\\d+(?:[.,]\\d+)?\\s*(?:km|mi|miles?|kilomet(?:er|re)s?)\\b"
 )
-private val recordingWords = rx("\\b(?:recording|recorder)\\b")
-private val recordingTerminal = rx("\\b(?:saved|stopped|finished|complete(?:d)?|transcrib(?:ed|ing)|ready to play|discarded)\\b")
+private val recordingWords = rx("\\b(?:recording|recorder)\\b|" + LocalizedTerms.words(LocalizedTerms.recording))
+private val recordingTerminal = rx("\\b(?:saved|stopped|finished|complete(?:d)?|transcrib(?:ed|ing)|ready to play|discarded)\\b" + "|" +
+    LocalizedTerms.words(LocalizedTerms.recordingDone))
 private val screenWords = rx("\\bscreen\\b")
 private val vpnWords = rx("\\bvpn\\b|\\btailnet\\b|\\bwireguard\\b")
 private val vpnConnected = rx("\\b(?:connected|protected|secured|is on|active|connecting)\\b")
 private val vpnDisconnected = rx("\\b(?:disconnected|not connected|not protected|paused|is off|turned off|failed|error|expired)\\b")
-private val timerWords = rx("\\btimers?\\b")
-private val timerTerminal = rx("\\b(?:time'?s up|expired|finished|done)\\b")
+private val timerWords = rx("\\btimers?\\b|" + LocalizedTerms.words(LocalizedTerms.timer))
+private val timerTerminal = rx("\\b(?:time'?s up|expired|finished|done)\\b" + "|" + LocalizedTerms.words(LocalizedTerms.timerDone))
 
 /** Package names are a tiebreaker only: they never qualify a notification without its content. */
 private val rideHints = listOf("com.ubercab", "me.lyft", "com.lyft", "com.bolt", "ee.mtakso", "com.grabtaxi", "com.didi",
@@ -116,7 +129,8 @@ private val recorderHints = listOf("com.google.android.apps.recorder", "com.sec.
 
 private fun String.hinted(hints: List<String>) = hints.any { startsWith(it, ignoreCase = true) || contains(it, ignoreCase = true) }
 
-internal fun isBoilerplateOngoing(texts: List<String>): Boolean = texts.any { boilerplate.containsMatchIn(it) }
+internal fun isBoilerplateOngoing(texts: List<String>, activeWorkout: Boolean = false): Boolean =
+    texts.any { boilerplate.containsMatchIn(it) || (!activeWorkout && softBoilerplate.containsMatchIn(it)) }
 
 private fun hasEta(text: String) = durationEta.containsMatchIn(text) || clockTime.containsMatchIn(text) || minAway.containsMatchIn(text)
 
@@ -134,9 +148,12 @@ internal fun classifyOngoingActivity(s: OngoingNotificationSignals): ActivityCat
         "navigation" -> return ActivityCategory.NAVIGATION
         "workout" -> return ActivityCategory.WORKOUT
     }
-    val boiler = isBoilerplateOngoing(s.texts)
-    val countdown = (s.chronometer && s.chronometerCountDown) || s.customCountdown
+    // An active session has a running clock; a daily step counter does not.
     val elapsedText = elapsedClock.containsMatchIn(text)
+    val session = s.chronometer || elapsedText
+    val workout = (workoutNoun.containsMatchIn(text) || pkg.hinted(workoutHints)) && workoutMetric.containsMatchIn(text) && session
+    val boiler = isBoilerplateOngoing(s.texts, activeWorkout = workout)
+    val countdown = (s.chronometer && s.chronometerCountDown) || s.customCountdown
 
     if (!marketing.containsMatchIn(text) && !boiler) {
         val live = hasEta(text) || s.hasProgress || countdown
@@ -166,11 +183,7 @@ internal fun classifyOngoingActivity(s: OngoingNotificationSignals): ActivityCat
     if (timerWords.containsMatchIn(text) && !timerTerminal.containsMatchIn(text) &&
         (elapsedText || s.chronometer || (pkg.hinted(timerHints) && s.foregroundService))) return ActivityCategory.TIMER
 
-    // An active session has a running clock; a daily step counter does not.
-    val session = s.chronometer || elapsedText
-    if ((workoutNoun.containsMatchIn(text) || pkg.hinted(workoutHints)) && workoutMetric.containsMatchIn(text) && session) {
-        return ActivityCategory.WORKOUT
-    }
+    if (workout) return ActivityCategory.WORKOUT
     if (recordingWords.containsMatchIn(text) && !screenWords.containsMatchIn(text) && !recordingTerminal.containsMatchIn(text) &&
         (session || pkg.hinted(recorderHints))) {
         return ActivityCategory.RECORDING

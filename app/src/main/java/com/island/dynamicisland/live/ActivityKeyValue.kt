@@ -14,12 +14,17 @@ enum class NavigationManeuver { STRAIGHT, LEFT, RIGHT, SLIGHT_LEFT, SLIGHT_RIGHT
 private fun rx(pattern: String) = Regex(pattern, RegexOption.IGNORE_CASE)
 
 private val hoursMinutes = rx("(?<![\\p{L}\\p{N}.,])(\\d{1,2})\\s*(?:h|hr|hrs|hours?)\\s*(\\d{1,2})\\s*(?:m|min|mins|minutes?)\\b")
-private val singleDuration = rx("(?<![\\p{L}\\p{N}.,])(\\d+(?:[.,]\\d+)?)\\s*(minutes?|mins?|hours?|hrs?|seconds?|secs?)\\b(?!\\s*ago)")
+private val hourUnits = listOf("hours?", "hrs?") + LocalizedTerms.hours
+private val secondUnits = listOf("seconds?", "secs?") + LocalizedTerms.seconds
+private val durationUnits = (hourUnits + secondUnits + listOf("minutes?", "mins?") + LocalizedTerms.minutes).joinToString("|")
+private val singleDuration = rx("(?<![\\p{L}\\p{N}.,])(\\d+(?:[.,]\\d+)?)\\s*($durationUnits)(?![\\p{L}\\p{M}])(?!\\s*ago)")
+private val hourUnit = Regex("^(?:${hourUnits.joinToString("|")})$", RegexOption.IGNORE_CASE)
+private val secondUnit = Regex("^(?:${secondUnits.joinToString("|")})$", RegexOption.IGNORE_CASE)
 private val clockOfDay = rx("(?<![\\d:])((?:[01]?\\d|2[0-3]):[0-5]\\d)(?:\\s*([ap])\\.?\\s?m\\.?)?(?![\\d:])")
 private val elapsedOrRemaining = Regex("(?<![\\d:])(\\d{1,2}:[0-5]\\d(?::[0-5]\\d)?)(?![\\d:])")
 private val distance = rx("(?<![\\p{L}\\p{N}.,])(\\d+(?:[.,]\\d+)?)\\s*(km|kilomet(?:er|re)s?|mi|miles?)\\b")
 private val pace = rx("(?<![\\d:'])(\\d{1,2}(?::|')[0-5]\\d\"?)\\s*/\\s*(km|mi)\\b")
-private val gateValue = rx("\\bgate\\s+([A-Z]?\\d{1,3}[A-Z]?)\\b")
+private val gateValue = rx("(?<![\\p{L}])(?:gate|${LocalizedTerms.gate.joinToString("|")})\\s+([A-Z]?\\d{1,3}[A-Z]?)\\b")
 private val boardingTime = rx("\\bboard(?:s|ing)?(?: (?:at|begins|starts))?\\s+((?:[01]?\\d|2[0-3]):[0-5]\\d(?:\\s*[ap]\\.?\\s?m\\.?)?)")
 private val departTime = rx("\\bdepart(?:s|ure|ing)?(?: (?:at|time))?:?\\s+((?:[01]?\\d|2[0-3]):[0-5]\\d(?:\\s*[ap]\\.?\\s?m\\.?)?)")
 
@@ -27,9 +32,9 @@ private val departTime = rx("\\bdepart(?:s|ure|ing)?(?: (?:at|time))?:?\\s+((?:[
 internal fun shortDuration(text: String): String? {
     hoursMinutes.find(text)?.let { return "${it.groupValues[1]}h ${it.groupValues[2]}m" }
     val match = singleDuration.find(text) ?: return null
-    val unit = when (match.groupValues[2].lowercase(Locale.ROOT).first()) {
-        'h' -> "hr"
-        's' -> "sec"
+    val unit = when {
+        hourUnit.matches(match.groupValues[2]) -> "hr"
+        secondUnit.matches(match.groupValues[2]) -> "sec"
         else -> "min"
     }
     return "${match.groupValues[1]} $unit"
