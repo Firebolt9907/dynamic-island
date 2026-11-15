@@ -29,10 +29,10 @@ fun LiveActivitySettingsCard() {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Live activities", style = MaterialTheme.typography.titleMedium)
-            Text("Choose which ongoing notifications appear in the island. Changes apply immediately.",
+            Text("Choose which ongoing notifications appear in the island. Changes apply immediately. VPN connections start hidden.",
                 color = muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(4.dp))
-            if (history.isEmpty()) Text("Apps with ongoing notifications, like timers, calls, navigation and live scores, will appear here.",
+            if (history.isEmpty()) Text("Apps with ongoing notifications, like rides, deliveries, timers, workouts, calls, navigation and live scores, will appear here.",
                 color = muted, style = MaterialTheme.typography.bodyMedium)
             val shown = if (showAll) history else history.take(COLLAPSED_SOURCES)
             shown.forEach { source ->

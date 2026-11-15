@@ -17,6 +17,13 @@ class LiveActivityHistoryTest {
         assertEquals(200L, history.single().lastSeen)
     }
 
+    @Test fun hiddenByDefaultSourcesStartOffButKeepTheUsersOptIn() {
+        val vpn = LiveActivitySource("com.nordvpn.android", "vpn", "NordVPN", "Connected", 100, enabled = false)
+        assertFalse(rememberLiveActivitySource(emptyList(), vpn).single().enabled)
+        val optedIn = vpn.copy(enabled = true)
+        assertTrue(rememberLiveActivitySource(listOf(optedIn), vpn.copy(lastSeen = 300)).single().enabled)
+    }
+
     @Test fun categoriesInSameAppHaveIndependentChoices() {
         val debugging = LiveActivitySource("android", "debugging", "Android", "Debugging", 100, false)
         val download = LiveActivitySource("android", "download", "Android", "Download", 200)
