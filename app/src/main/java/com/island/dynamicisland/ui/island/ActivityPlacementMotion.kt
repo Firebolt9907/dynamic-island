@@ -257,6 +257,72 @@ internal object ActivityDroplet {
 
     const val CONTENT_START = .45f
 
+    /** Edge-to-edge gap (dp) at which the neck pinches off; resting bubbles sit 6 dp away. */
+    const val NECK_BREAK_DP = 4.5f
+    /** Attachment angle on each end cap (from the facing point) while the caps overlap... */
+    private const val ATTACH_OVERLAP = .7853982f // 45°
+    /** ...sliding toward the facing points as the neck thins, as a real pinch-off does. */
+    private const val ATTACH_PINCH = .31415927f // 18°
+
+    /**
+     * The liquid bridge between [pill] and a [bubble] splitting from or merging into it, or null
+     * when they are apart (or the bubble is still hidden inside the pill). It leaves each end cap
+     * along the cap's tangent and narrows to a pinch exactly as the gap reaches [NECK_BREAK_DP],
+     * so it never pops. Attachments stay outside the compact content's 0.2 h inset.
+     */
+    fun neck(pill: ActivityPlacement, bubble: ActivityPlacement, height: Float): DropletNeck? {
+        if (!(height > 0f)) return null
+        val side = if (bubble.center < pill.center) -1f else 1f
+        val pillEdge = pill.center + side * pill.width / 2f
+        val bubbleEdge = bubble.center - side * bubble.width / 2f
+        val gap = side * (bubbleEdge - pillEdge)
+        if (gap >= NECK_BREAK_DP) return null
+        val radius = minOf(height, pill.width, bubble.width) / 2f
+        // The neck exists once the 45° attachment points have passed each other.
+        val firstGap = -2f * radius * (1f - kotlin.math.cos(ATTACH_OVERLAP))
+        // Thinning: 0 when the neck first appears, 1 at the break.
+        val t = ((gap - firstGap) / (NECK_BREAK_DP - firstGap)).coerceIn(0f, 1f)
+        val pinch = t * t * (3f - 2f * t)
+        // Attachments hold at 45° while the caps overlap, then slide toward the facing points.
+        val apart = (gap / NECK_BREAK_DP).coerceIn(0f, 1f)
+        val angle = ATTACH_OVERLAP + (ATTACH_PINCH - ATTACH_OVERLAP) * apart
+        val cos = kotlin.math.cos(angle)
+        val sin = kotlin.math.sin(angle)
+        val start = pillEdge - side * radius * (1f - cos)
+        val end = bubbleEdge + side * radius * (1f - cos)
+        val span = side * (end - start)
+        if (span <= 0f) return null
+        val halfHeight = radius * sin
+        val waist = halfHeight * (1f - pinch)
+        // A cubic's midpoint sits 3/4 of the controls' common vertical offset toward them.
+        val dy = (halfHeight - waist) / .75f
+        // Along each cap's tangent (slope cot(angle)); never past the middle, so it cannot loop.
+        val dx = minOf(dy * sin / cos, span / 2f)
+        return DropletNeck(side, start, end, halfHeight, dx, dy)
+    }
+
+    /** Fill (closed) or rim (the two open curves only) of [neck], in px about [centerY]. */
+    fun neckPath(neck: DropletNeck, path: androidx.compose.ui.graphics.Path, originX: Float,
+                 pxPerDp: Float, centerY: Float, closed: Boolean) {
+        path.reset()
+        val x0 = originX + neck.start * pxPerDp
+        val x1 = originX + neck.end * pxPerDp
+        val e = neck.halfHeight * pxPerDp
+        val dx = neck.side * neck.controlX * pxPerDp
+        val dy = neck.controlY * pxPerDp
+        path.moveTo(x0, centerY - e)
+        path.cubicTo(x0 + dx, centerY - e + dy, x1 - dx, centerY - e + dy, x1, centerY - e)
+        if (closed) path.lineTo(x1, centerY + e) else path.moveTo(x1, centerY + e)
+        path.cubicTo(x1 - dx, centerY + e - dy, x0 + dx, centerY + e - dy, x0, centerY + e)
+        if (closed) path.close()
+    }
+}
+
+/** See [ActivityDroplet.neck]; positions in the placements' dp space, [side] toward the bubble. */
+internal data class DropletNeck(val side: Float, val start: Float, val end: Float,
+                                val halfHeight: Float, val controlX: Float, val controlY: Float) {
+    /** Half-height at the neck's middle. */
+    val waist: Float get() = halfHeight - .75f * controlY
 }
 
 /**

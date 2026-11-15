@@ -322,4 +322,49 @@ class ActivityPlacementMotionTest {
         assertEquals(after.getValue("timer"), motion.frame("timer", after.getValue("timer")))
     }
 
+    @Test fun neckBridgesASplittingDropletAndPinchesOffBeforeItsSlot() {
+        val height = 36f
+        val pill = ActivityPlacement(0f, 120f, 1f, 1f)
+        val edge = pill.center + pill.width / 2f
+        fun bubbleAt(gap: Float) = ActivityPlacement(edge + gap + 20f, 40f, 1f, 0f)
+        // Hidden inside the pill, and at the 6 dp resting gap: no neck.
+        assertNull(ActivityDroplet.neck(pill, ActivityDroplet.tucked(pill, 100f, height), height))
+        assertNull(ActivityDroplet.neck(pill, bubbleAt(6f), height))
+        assertNull(ActivityDroplet.neck(pill, bubbleAt(ActivityDroplet.NECK_BREAK_DP), height))
+        var previousWaist = Float.MAX_VALUE
+        var seen = 0
+        var gap = -height
+        while (gap < ActivityDroplet.NECK_BREAK_DP) {
+            val neck = ActivityDroplet.neck(pill, bubbleAt(gap), height)
+            if (neck != null) {
+                seen++
+                // Attachments stay outside the compact content inset (0.2 h from each edge).
+                assertTrue(neck.start > edge - height * .2f)
+                assertTrue(neck.end < edge + gap + height * .2f)
+                assertTrue(neck.end > neck.start)
+                // Control points never cross, so the outline cannot loop.
+                assertTrue(2f * neck.controlX <= neck.end - neck.start + .001f)
+                assertTrue(neck.waist >= -.001f && neck.waist <= neck.halfHeight + .001f)
+                assertTrue(neck.waist <= previousWaist + .001f)
+                previousWaist = neck.waist
+            }
+            gap += .25f
+        }
+        assertTrue(seen > 40)
+        // Nearly pinched just before the break.
+        val last = ActivityDroplet.neck(pill, bubbleAt(ActivityDroplet.NECK_BREAK_DP - .05f), height)!!
+        assertTrue(last.waist < last.halfHeight * .05f)
+    }
+
+    @Test fun neckMirrorsForBubblesOnTheLeft() {
+        val height = 36f
+        val pill = ActivityPlacement(10f, 100f, 1f, 1f)
+        val right = ActivityDroplet.neck(pill, ActivityPlacement(10f + 50f + 1f + 20f, 40f, 1f, 0f), height)!!
+        val left = ActivityDroplet.neck(pill, ActivityPlacement(10f - 50f - 1f - 20f, 40f, 1f, 0f), height)!!
+        assertEquals(1f, right.side, 0f)
+        assertEquals(-1f, left.side, 0f)
+        assertEquals(right.start - 10f, 10f - left.start, .001f)
+        assertEquals(right.end - 10f, 10f - left.end, .001f)
+        assertEquals(right.waist, left.waist, .001f)
+    }
 }

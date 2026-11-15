@@ -48,6 +48,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.node.invalidateDraw
@@ -591,6 +593,13 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
     activities.forEach { departingContent[it.key] = it }
     val departingShown = placementMotion.departingKeys.filter { it !in slots.keys }
     departingContent.keys.retainAll(activities.map { it.key }.toSet() + departingShown)
+    // Side activities that can be joined to the pill by a liquid neck while they split or merge.
+    val neckKeys = slots.secondaries + departingShown
+    val neckFill = remember { Path() }
+    val neckRim = remember { Path() }
+    val neckPatch = remember { Path() }
+    val neckStrokeWidth = with(LocalDensity.current) { 3.dp.toPx() }
+    val neckStroke = remember(neckStrokeWidth) { Stroke(width = neckStrokeWidth) }
     // Keyed on holding rather than the request, which clears the moment the slots swap.
     LaunchedEffect(presentedSlots, holdingSlots, musicPeekStaged) {
         // A peek sequences the camera itself; its end restarts this with the full set.
@@ -785,6 +794,46 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         // No shape: islandEdge draws and clips the silhouette, and an unused
                         // per-frame SquircleShape only rebuilt a layer outline on every frame.
                         clip = false
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        // Liquid split/merge: bridge the pill and any droplet budding off it.
+                        if (neckKeys.isEmpty() || reflow.active || motion.transferringActivities) return@drawWithContent
+                        val bounce = if (touchedKey == selection) motion.pressScale.value else 1f
+                        val fade = (1f - motion.fraction / .08f).coerceIn(0f, 1f) *
+                            (1f - kotlin.math.abs(bounce - 1f) / .04f).coerceIn(0f, 1f)
+                        if (fade <= 0f) return@drawWithContent
+                        val pill = expansionPlacement()
+                        val pxPerDp = density.density
+                        val originX = size.width / 2f - pill.center * pxPerDp
+                        val heightPx = collapsedH.toPx()
+                        val edgeColor = if (selection == IslandActivities.MUSIC) musicEdge else neutralEdge
+                        val edgeAlpha = edgeColor.alpha * (if (selection == IslandActivities.MUSIC) .45f else 1f)
+                        neckKeys.forEach { neckKey ->
+                            val bubble = placementMotion.frame(neckKey, ActivityPlacement(0f, 0f, 0f, 0f))
+                            val alpha = fade * bubble.alpha
+                            if (alpha <= 0f) return@forEach
+                            val side = if (bubble.center < pill.center) -1f else 1f
+                            val pillEdge = pill.center + side * pill.width / 2f
+                            val bubbleEdge = bubble.center - side * bubble.width / 2f
+                            if (side * (bubbleEdge - pillEdge) < 1.5f) {
+                                // Overlapping: hide the pill's rim where it crosses the droplet,
+                                // in a band at the cap that stays clear of the compact content.
+                                val bandInner = originX + (pillEdge - side * collapsedH.value * .17f) * pxPerDp
+                                val bandOuter = originX + (pillEdge + side * 1.5f) * pxPerDp
+                                clipRect(left = minOf(bandInner, bandOuter), top = -heightPx,
+                                    right = maxOf(bandInner, bandOuter), bottom = heightPx * 2f) {
+                                    drawSquircle(Color.Black.copy(alpha = alpha),
+                                        Offset(originX + (bubble.center - bubble.width / 2f) * pxPerDp, 0f),
+                                        Size(bubble.width * pxPerDp, heightPx), heightPx / 2f, path = neckPatch)
+                                }
+                            }
+                            val neck = ActivityDroplet.neck(pill, bubble, collapsedH.value) ?: return@forEach
+                            ActivityDroplet.neckPath(neck, neckRim, originX, pxPerDp, heightPx / 2f, closed = false)
+                            drawPath(neckRim, edgeColor.copy(alpha = edgeAlpha * alpha), style = neckStroke)
+                            ActivityDroplet.neckPath(neck, neckFill, originX, pxPerDp, heightPx / 2f, closed = true)
+                            drawPath(neckFill, Color.Black.copy(alpha = alpha))
+                        }
                     }
                     .islandEdge(if (selection == IslandActivities.MUSIC) musicEdge else neutralEdge,
                         expansion = { motion.fraction },
