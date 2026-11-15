@@ -418,7 +418,7 @@ class IslandMotionTest {
         motion.press(true, 500L) { haptics.add(motion.progress.value) }
         frames.step(this, 1)
         repeat(50) { frames.step(this, 10) }
-        val spring = IslandGrowth.spec(700).vectorize(Float.VectorConverter)
+        val spring = IslandGrowth.spec(700, IslandGrowth.holdDampingRatio).vectorize(Float.VectorConverter)
         fun expected(ms: Long) = spring.getValueFromNanos(ms * 1_000_000L,
             AnimationVector1D(0f), AnimationVector1D(1f), AnimationVector1D(0f)).value
         assertEquals(expected(270), motion.progress.value, 0.002f)
@@ -465,7 +465,7 @@ class IslandMotionTest {
         motion.press(true, 500L) { }
         frames.step(this, 1)
         frames.step(this, 16)
-        val expected = IslandGrowth.spec(700).vectorize(Float.VectorConverter)
+        val expected = IslandGrowth.spec(700, IslandGrowth.holdDampingRatio).vectorize(Float.VectorConverter)
             .getValueFromNanos(16_000_000L, AnimationVector1D(position),
                 AnimationVector1D(1f), AnimationVector1D(velocity)).value
         assertEquals(expected, motion.progress.value, 0.002f)

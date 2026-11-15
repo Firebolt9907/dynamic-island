@@ -116,7 +116,10 @@ internal class IslandMotion(private val scope: CoroutineScope) {
                 scaleAnimation = scope.launch { pressScale.animateTo(1f, anticipationSpring) }
                 var vibrated = false
                 val duration = IslandGrowth.durationForHold(longPressTimeoutMs).let { if (mergingPair) (it * .75f).toInt() else it }
-                progress.animateTo(1f, IslandGrowth.spec(duration), initialVelocity = velocity) {
+                // A held press keeps its original critically damped growth: the bouncier
+                // default reached full size noticeably sooner and felt rushed under the finger.
+                progress.animateTo(1f, IslandGrowth.spec(duration, dampingRatio = IslandGrowth.holdDampingRatio),
+                    initialVelocity = velocity) {
                     if (!vibrated && value >= IslandGrowth.hapticProgress && value < 1f) {
                         vibrated = true
                         onExpansionHaptic()

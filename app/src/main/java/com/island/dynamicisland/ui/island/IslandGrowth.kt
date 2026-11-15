@@ -30,6 +30,9 @@ internal object IslandGrowth {
     /** iOS-like expansion: a light bounce (about 1.5% overshoot) rather than a dead stop. */
     const val expandDampingRatio = 0.8f
 
+    /** Long-press expansion keeps its original critically damped timing. */
+    const val holdDampingRatio = 1f
+
     /** Collapse is snappier and critically damped, so the card never dips below the pill. */
     const val collapseResponseSeconds = 0.36f
 
