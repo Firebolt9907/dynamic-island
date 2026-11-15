@@ -101,4 +101,21 @@ class AppSweepTest {
         // Scheduled meetings aren't ongoing calls.
         assertFalse(call(listOf("Zoom", "Meeting starts in 5 min"), listOf("Join")))
     }
+
+    /** Round-2 showcase fixtures post under this app's package, so they must qualify without hints. */
+    @Test fun showcaseStepAndTimerFixturesClassifyWithoutPackageHints() {
+        listOf(
+            Triple("Order confirmed", "Sent to Tacos El Gordo · Arrives 7:40 PM", 0),
+            Triple("Preparing your order", "Arrives 7:40 PM", 1),
+            Triple("Courier is heading your way", "Arriving in 8 min", 2),
+            Triple("Your courier is nearby", "Arriving in 2 min", 3),
+            Triple("Your order is on the way", "Arrives 7:12 PM", 2),
+            Triple("Your Dasher is nearby", "Arrives 7:12 PM", 3),
+        ).forEach { (title, text, step) ->
+            val category = classify("", title, text, fgs = false)
+            assertEquals(title, ActivityCategory.DELIVERY, category)
+            assertEquals(title, step, activityStepIndex(category, title, "", text))
+        }
+        assertEquals(60_000L, statedTimerDurationMs(listOf("1 min timer")))
+    }
 }
