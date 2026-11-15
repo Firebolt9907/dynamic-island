@@ -81,7 +81,9 @@ internal fun activityKeyValue(category: ActivityCategory?, title: String, text: 
         ActivityCategory.TIMER, ActivityCategory.RECORDING -> fallback
             ?: elapsedOrRemaining.find(all)?.let { ActivityKeyValue(it.groupValues[1]) }
         ActivityCategory.VPN -> fallback ?: ActivityKeyValue("On")
+        // Transit and walking steps without a turn distance show the wait or ride time instead.
         ActivityCategory.NAVIGATION -> fallback ?: nextTurnDistance(critical, title, text, details)?.let { ActivityKeyValue(it) }
+            ?: shortDuration(all)?.let { ActivityKeyValue(it) }
         null -> null
     }
 }

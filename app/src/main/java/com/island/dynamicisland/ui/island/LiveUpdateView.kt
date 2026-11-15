@@ -184,7 +184,7 @@ private fun statusGlyph(live: LiveUpdate): com.island.dynamicisland.live.Compact
 
 @Composable
 private fun indicatorLabel(live: LiveUpdate): String = live.countdown?.let { countdownTime(it) } ?: live.stopwatch?.let { stopwatchTime(it) }
-    ?: if (live.isNavigation) live.turnDistance ?: "Next turn"
+    ?: if (live.isNavigation) live.turnDistance ?: live.keyValue?.value?.let(::compactValue) ?: "Next turn"
     else if (live.transfer?.paused == true) "Paused"
     else live.keyValue?.value?.let(::compactValue) ?: compactLiveStatus(live.status, live.progress, live.text, live.details)
 
@@ -503,7 +503,7 @@ private fun ExpandedLiveUpdateContent(live: LiveUpdate, appear: () -> Float, int
                     val labelGap = (cameraInset - 17.dp).coerceAtLeast(3.dp)
                     Spacer(Modifier.height(labelGap))
                     if (live.isNavigation) {
-                        ContentUpdateText(live.turnDistance ?: "Next turn", replacementKey = 0,
+                        ContentUpdateText(live.turnDistance ?: live.keyValue?.value ?: "Next turn", replacementKey = 0,
                             style = TextStyle(color = liveAccent, fontSize = 22.sp, lineHeight = 26.sp,
                                 fontWeight = FontWeight.Bold), contentAlignment = Alignment.CenterStart,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)

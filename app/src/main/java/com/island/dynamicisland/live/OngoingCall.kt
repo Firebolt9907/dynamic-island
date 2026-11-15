@@ -21,7 +21,9 @@ internal fun callControl(title: String, semanticAction: Int = 0): CallControl {
     fun control(kind: CallControlKind, active: Boolean = false) = CallControl(kind, active)
     return when (label) {
         "hang up", "hangup", "end call", "end video call", "end voice call", "disconnect",
-        "leave call", "leave meeting", "end meeting", "leave voice channel" -> control(CallControlKind.END)
+        "leave call", "leave meeting", "end meeting", "leave voice channel",
+        // Zoom's bare "Leave" only counts with independent call evidence (see isOngoingCallNotification).
+        "leave" -> control(CallControlKind.END)
         "mute", "mute microphone", "mute mic", "turn microphone off" -> control(CallControlKind.MUTE)
         "unmute", "unmute microphone", "unmute mic", "turn microphone on" -> control(CallControlKind.MUTE, true)
         "deafen" -> control(CallControlKind.DEAFEN)
@@ -46,7 +48,7 @@ private val incomingCallText = Regex("\\b(incoming (voice |video |audio )?call|i
 internal fun hasIncomingCallText(texts: List<String>): Boolean =
     texts.any { incomingCallText.containsMatchIn(normalizedCallText(it)) }
 
-private val connectedCallText = Regex("\\b((voice|audio|video) connected|connected to (voice|call)|call (in progress|ongoing|on hold)|ongoing (voice |video |audio )?call|in (a )?(voice |video |audio )?call|tap to return to (the )?call)\\b")
+private val connectedCallText = Regex("\\b((voice|audio|video) connected|connected to (voice|call)|call (in progress|ongoing|on hold)|ongoing (voice |video |audio )?call|in (a )?(voice |video |audio )?call|tap to return to (the )?(call|meeting)|meeting in progress|in (a )?meeting)\\b")
 
 /** No package names or channel IDs. Legacy detection requires both an end action
  * and independent call evidence. Explicit CallStyle state always takes priority.
