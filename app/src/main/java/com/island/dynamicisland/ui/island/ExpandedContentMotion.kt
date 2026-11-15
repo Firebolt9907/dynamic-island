@@ -27,6 +27,17 @@ internal object ExpandedContentMotion {
         return maxOf(bottom, 12f + row) + 12f
     }
 
+    /** Duration of the expanded content's own exit on collapse (iOS ~0.15 s). */
+    const val exitDurationMs = 150
+    private const val EXIT_SCALE = .94f
+
+    /** Outgoing content shrinks slightly toward the camera as it fades. */
+    fun exitScale(presence: Float): Float = EXIT_SCALE + (1f - EXIT_SCALE) * presence.coerceIn(0f, 1f)
+
+    /** Keeps a layer scaled about its top-left horizontally centered, i.e. anchored top-center. */
+    fun exitTranslationX(scaledWidth: Float, presence: Float): Float =
+        scaledWidth * (1f - exitScale(presence)) / 2f
+
     fun fraction(expansion: Float, order: Int): Float {
         val index = order.coerceIn(starts.indices)
         val t = ((expansion - starts[index]) / (ends[index] - starts[index])).coerceIn(0f, 1f)

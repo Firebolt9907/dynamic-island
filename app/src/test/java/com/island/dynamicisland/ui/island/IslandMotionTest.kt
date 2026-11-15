@@ -552,4 +552,62 @@ class IslandMotionTest {
         assertEquals(0f, motion.progress.value, 0.002f)
     }
 
+
+    @Test fun collapsingContentLeavesWellBeforeTheSilhouetteFinishes() = runTest {
+        val frames = MotionTestFrames()
+        val motion = IslandMotion(CoroutineScope(backgroundScope.coroutineContext + frames.clock))
+        motion.expandAutomatically(fromSecondary = false, mergeCompanions = false)
+        repeat(150) { frames.step(this, 16) }
+        assertEquals(1f, motion.contentPresence.value, 0f)
+        motion.dismiss()
+        frames.step(this, 1)
+        var previous = 1f
+        repeat(11) { frame ->
+            frames.step(this, 16)
+            assertTrue(motion.contentPresence.value <= previous)
+            previous = motion.contentPresence.value
+            if (frame == 4) {
+                // ~80 ms in: content is mostly gone while the card is still over half expanded.
+                assertTrue("presence ${motion.contentPresence.value}", motion.contentPresence.value < .4f)
+                assertTrue("fraction ${motion.fraction}", motion.fraction > .5f)
+            }
+        }
+        assertEquals(0f, motion.contentPresence.value, .02f)
+        repeat(100) { frames.step(this, 16) }
+        assertEquals(0f, motion.fraction, .001f)
+        // Reset at rest so the next expansion reveals only through its staggered rows.
+        assertEquals(1f, motion.contentPresence.value, 0f)
+    }
+
+    @Test fun reopeningDuringContentExitRestoresItFromItsCurrentValue() = runTest {
+        val frames = MotionTestFrames()
+        val motion = IslandMotion(CoroutineScope(backgroundScope.coroutineContext + frames.clock))
+        motion.expandAutomatically(fromSecondary = false, mergeCompanions = false)
+        repeat(150) { frames.step(this, 16) }
+        motion.dismiss()
+        frames.step(this, 1)
+        repeat(4) { frames.step(this, 16) }
+        val partial = motion.contentPresence.value
+        assertTrue(partial > 0f && partial < 1f)
+        motion.press(true, 500L) { }
+        assertEquals(partial, motion.contentPresence.value, 0f)
+        frames.step(this, 1)
+        frames.step(this, 16)
+        val next = motion.contentPresence.value
+        assertTrue(next >= partial && next - partial < .3f)
+        motion.commit()
+        repeat(100) { frames.step(this, 16) }
+        assertEquals(1f, motion.contentPresence.value, 0f)
+        assertEquals(1f, motion.fraction, .002f)
+    }
+
+    @Test fun exitScaleIsAnchoredTopCenter() {
+        assertEquals(1f, ExpandedContentMotion.exitScale(1f), 0f)
+        assertTrue(ExpandedContentMotion.exitScale(0f) in .9f..<1f)
+        val width = 300f
+        val presence = .3f
+        val scaled = width * ExpandedContentMotion.exitScale(presence)
+        val left = ExpandedContentMotion.exitTranslationX(width, presence)
+        assertEquals(width / 2f, left + scaled / 2f, 1e-4f)
+    }
 }

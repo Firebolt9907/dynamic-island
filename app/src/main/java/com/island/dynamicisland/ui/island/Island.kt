@@ -51,7 +51,7 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Path
@@ -84,26 +84,71 @@ private fun Modifier.islandEdge(
     collapsedAlpha: Float = 1f,
     smoothing: Float = Squircle.SMOOTHING,
     cornerPx: () -> Float,
-): Modifier = drawWithContent {
-    val corner = cornerPx().coerceIn(0f, size.minDimension / 2f)
-    val edge = 1.5.dp.toPx()
-    val silhouette = Squircle.path(Rect(Offset.Zero, size), corner, smoothing = smoothing)
-    // Stroke the silhouette itself, twice as wide: the outer half is the visible edge and the
-    // inner half sits under the opaque fill. Abutting a separate outer ring against the clip
-    // left a hairline of background where both anti-aliased edges met, and the scaled outer
-    // path drifted from a true offset around the corners.
-    drawPath(silhouette,
-        // Fade with the silhouette's expansion, including interactive dragging.
-        color = color.copy(alpha = color.alpha * lerpFloat(collapsedAlpha, .3f, expansion().coerceIn(0f, 1f))),
-        style = Stroke(width = edge * 2f))
-    // Canvas path clips are not reliably anti-aliased, which left a stair-stepped black rim
-    // biting into the edge. Paint the silhouette itself (always anti-aliased), and clip the
-    // content a pixel inside it so any jagged clip boundary stays hidden under that fill.
-    drawPath(silhouette, Color.Black)
-    val inset = 1f
-    val inner = Squircle.path(Rect(inset, inset, size.width - inset, size.height - inset),
-        (corner - inset).coerceAtLeast(0f), smoothing = smoothing)
-    clipPath(inner) { this@drawWithContent.drawContent() }
+): Modifier = this then IslandEdgeElement(color, expansion, collapsedAlpha, smoothing, cornerPx)
+
+private data class IslandEdgeElement(
+    val color: Color,
+    val expansion: () -> Float,
+    val collapsedAlpha: Float,
+    val smoothing: Float,
+    val cornerPx: () -> Float,
+) : androidx.compose.ui.node.ModifierNodeElement<IslandEdgeNode>() {
+    override fun create() = IslandEdgeNode(color, expansion, collapsedAlpha, smoothing, cornerPx)
+    override fun update(node: IslandEdgeNode) {
+        node.color = color
+        node.expansion = expansion
+        node.collapsedAlpha = collapsedAlpha
+        node.smoothing = smoothing
+        node.cornerPx = cornerPx
+        node.invalidateDraw()
+    }
+}
+
+/**
+ * Retains its silhouette paths and stroke: a morph redraws this every frame, and rebuilding
+ * two native paths plus a stroke each time was the busiest allocation on the render path.
+ */
+private class IslandEdgeNode(
+    var color: Color,
+    var expansion: () -> Float,
+    var collapsedAlpha: Float,
+    var smoothing: Float,
+    var cornerPx: () -> Float,
+) : Modifier.Node(), androidx.compose.ui.node.DrawModifierNode {
+    private val silhouette = Path()
+    private val inner = Path()
+    private var pathSize = Size.Unspecified
+    private var pathCorner = Float.NaN
+    private var pathSmoothing = Float.NaN
+    private var stroke = Stroke(0f)
+
+    override fun androidx.compose.ui.graphics.drawscope.ContentDrawScope.draw() {
+        val corner = cornerPx().coerceIn(0f, size.minDimension / 2f)
+        if (size != pathSize || corner != pathCorner || smoothing != pathSmoothing) {
+            Squircle.path(Rect(Offset.Zero, size), corner, silhouette, smoothing)
+            val inset = 1f
+            Squircle.path(Rect(inset, inset, size.width - inset, size.height - inset),
+                (corner - inset).coerceAtLeast(0f), inner, smoothing)
+            pathSize = size
+            pathCorner = corner
+            pathSmoothing = smoothing
+        }
+        val edgeWidth = 1.5.dp.toPx() * 2f
+        if (stroke.width != edgeWidth) stroke = Stroke(width = edgeWidth)
+        // Stroke the silhouette itself, twice as wide: the outer half is the visible edge and the
+        // inner half sits under the opaque fill. Abutting a separate outer ring against the clip
+        // left a hairline of background where both anti-aliased edges met, and the scaled outer
+        // path drifted from a true offset around the corners.
+        drawPath(silhouette,
+            // Fade with the silhouette's expansion, including interactive dragging.
+            color = color.copy(alpha = color.alpha * lerpFloat(collapsedAlpha, .3f, expansion().coerceIn(0f, 1f))),
+            style = stroke)
+        // Canvas path clips are not reliably anti-aliased, which left a stair-stepped black rim
+        // biting into the edge. Paint the silhouette itself (always anti-aliased), and clip the
+        // content a pixel inside it so any jagged clip boundary stays hidden under that fill.
+        drawPath(silhouette, Color.Black)
+        clipPath(inner) { this@draw.drawContent() }
+    }
 }
 
 /** The visual host covers the display; the service keeps a separate touch target on the pill. */
@@ -274,7 +319,10 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
         }
     }
     val visibilityMotion = remember { Animatable(0f) }
-    val visibility = visibilityMotion.value
+    // Composition only branches on the endpoints; the animated value itself is read in layers,
+    // so the 380-520 ms show/hide no longer recomposes the whole island every frame.
+    val visibilityGone by remember { derivedStateOf { visibilityMotion.value == 0f } }
+    val visibilityFull by remember { derivedStateOf { visibilityMotion.value >= 1f } }
     LaunchedEffect(visible, surfaceVisible) {
         visibilityMotion.animateTo(if (visible) 1f else 0f,
             tween(if (visible) 520 else 380, easing = FastOutSlowInEasing))
@@ -285,7 +333,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
             retainedActivities = presentedActivities.filterNot { it.key in hiddenActivityKeys }
             retainedMusic = nowPlaying
             retainedMusicShown = !sourceAppOpen && musicSource != null && (!musicHidden || musicSource.isPlaying)
-        } else if (visibility == 0f) {
+        } else if (visibilityGone) {
             retainedActivities = emptyList()
             retainedMusic = null
             retainedMusicShown = false
@@ -315,7 +363,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
     // Fade out exactly what was last shown. Opening an activity's app hides it at the
     // same moment the island becomes invisible; re-filtering or re-deciding music here
     // would swap a hidden paused-music bubble in for the activity during the fade.
-    val fadingOut = !visible && visibility > 0f
+    val fadingOut = !visible && !visibilityGone
     val sourceActivities = if (fadingOut) retainedActivities
         else presentedActivities.filterNot { it.key in hiddenActivityKeys }
     val sportsPresentation = presentSportsScores(sourceActivities, onScoreChangeReady = { haptics.score() }) { key ->
@@ -336,7 +384,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
     // Tapping a bubble opens its app, hiding it while the tap's rebound is still running.
     // Keep the old layout until the island settles, then reflow; only an expanded card
     // (which owns the transition itself) adopts the new layout immediately.
-    val reflowRequested = tuning.reflowThroughCamera && !motion.expanded && visible && visibility >= 1f &&
+    val reflowRequested = tuning.reflowThroughCamera && !motion.expanded && visible && visibilityFull &&
         shownSlots.primary != null && presentedSlots.primary != null &&
         presentedSlots.keys != shownSlots.keys
     val reflowActive by remember(reflow) { derivedStateOf { reflow.active } }
@@ -468,7 +516,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
     }
     LaunchedEffect(dismissRequest) { if (dismissRequest > 0) motion.dismiss() }
 
-    if (!visible && visibility == 0f) {
+    if (!visible && visibilityGone) {
         SideEffect {
             onBoundsChanged(0, 0, 0, 0, false)
             onSecondaryBoundsChanged(emptyList())
@@ -605,7 +653,14 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
         with(density) { (expandedH - collapsedH).toPx() }.coerceAtLeast(1f))
     val cameraX = displayWidth / 2f + (cameraGuide?.centerXFromScreenCenterDp ?: tuning.centerXOffsetDp)
     val cameraY = cameraGuide?.centerYDp ?: (tuning.topOffsetDp + collapsedH.value / 2f)
-    val contentReveal = ((visibility - .15f) / .85f).coerceIn(0f, 1f)
+    fun contentReveal() = ((visibilityMotion.value - .15f) / .85f).coerceIn(0f, 1f)
+    // Composition needs only whether expansion has settled; read the spring itself in layers.
+    val expansionSettled by remember(motion) { derivedStateOf { motion.fraction >= IslandGrowth.settledProgress } }
+    val shadowPath = remember { Path() }
+    // One spring drives the whole silhouette: width, height and corner radius are read from the
+    // same raw value, which may follow the expansion's small overshoot; content uses it clamped.
+    fun silhouetteCorner(raw: Float) =
+        lerp(collapsedH / 2, expandedCorner, IslandGrowth.cornerFraction(raw))
     val trackChanges = remember { MusicTrackChangeTracker() }
     LaunchedEffect(nowPlaying?.trackIdentity) {
         val changed = trackChanges.changed(nowPlaying)
@@ -672,6 +727,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
         modifier = Modifier.fillMaxSize().graphicsLayer {
             // A peek scales the island into and out of the lens the same way.
             val lens = peekLens.value
+            val visibility = visibilityMotion.value
             alpha = visibility * lens.coerceIn(0f, 1f)
             // The entire silhouette grows from the physical lens, including its shadow.
             transformOrigin = TransformOrigin(
@@ -687,11 +743,12 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
             // on a stable surface, so its falloff isn't cropped by the touch window.
             // A wider, denser halo separates the black card from busy backgrounds.
             Canvas(Modifier.blur(32.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)) {
-                val p = motion.fraction.coerceIn(0f, 1f)
-                val w = lerp(expansionPlacement().width.dp, expandedW, IslandGrowth.widthFraction(p)).toPx()
-                val h = lerp(collapsedH, expandedH, IslandGrowth.heightFraction(p)).toPx()
+                val raw = motion.fraction
+                val p = raw.coerceIn(0f, 1f)
+                val w = lerp(expansionPlacement().width.dp, expandedW, IslandGrowth.silhouetteWidthFraction(raw)).toPx()
+                val h = lerp(collapsedH, expandedH, IslandGrowth.silhouetteHeightFraction(raw)).toPx()
                 val x = size.width / 2f + (tuning.centerXOffsetDp + expansionPlacement().center).dp.toPx() * (1f - p) - w / 2f
-                val corner = lerp(collapsedH / 2, expandedCorner, p).toPx()
+                val corner = silhouetteCorner(raw).toPx()
                 drawSquircle(
                     Color.Black.copy(alpha = (0.26f + 0.64f * p) * expansionPlacement().alpha),
                     topLeft = Offset(x - 6.dp.toPx() * p,
@@ -699,6 +756,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                     size = Size(w + 12.dp.toPx() * p, h + 12.dp.toPx() * p),
                     radius = corner,
                     smoothing = cornerSmoothing,
+                    path = shadowPath,
                 )
             }
             androidx.compose.ui.layout.Layout(
@@ -706,15 +764,13 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                     .graphicsLayer {
                         // Read motion in rendering, not composition. Do not ease a spring's output:
                         // doing so changes its velocity and creates a hitch at the endpoints.
-                        val progress = motion.fraction.coerceIn(0f, 1f)
                         alpha = expansionPlacement().alpha
                         val bounce = if (touchedKey == selection)
                             motion.pressScale.value else 1f
                         scaleX = bounce
                         scaleY = bounce
-                        val corner = lerp(collapsedH / 2, expandedCorner, progress)
-                        shape = SquircleShape(corner, cornerSmoothing)
-                        // islandEdge clips the content, leaving its outer edge exposed.
+                        // No shape: islandEdge draws and clips the silhouette, and an unused
+                        // per-frame SquircleShape only rebuilt a layer outline on every frame.
                         clip = false
                     }
                     .islandEdge(if (selection == IslandActivities.MUSIC) musicEdge else neutralEdge,
@@ -723,7 +779,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         collapsedAlpha = if (selection == IslandActivities.MUSIC) .45f else 1f,
                         smoothing = cornerSmoothing) {
                         with(density) {
-                            lerp(collapsedH / 2, expandedCorner, motion.fraction.coerceIn(0f, 1f)).toPx()
+                            silhouetteCorner(motion.fraction).toPx()
                         }
                     }
                     .background(Color.Black)
@@ -849,14 +905,14 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                     // Agent counts split around the camera (or fill a logo-less bubble) instead of the logo.
                     val agentParts = agentCompactParts(live?.agents, groupedPrimary && !motion.secondary, motion.secondary)
                     Box(Modifier.graphicsLayer {
-                        alpha = if (isSports) contentReveal
-                            else if (agentParts != null) contentReveal * (1f - motion.fraction.coerceIn(0f, 1f)) else 0f
+                        alpha = if (isSports) contentReveal()
+                            else if (agentParts != null) contentReveal() * (1f - motion.fraction.coerceIn(0f, 1f)) else 0f
                     }) {
                         if (agentParts != null && agentParts.leading.isNotEmpty()) {
                             androidx.compose.foundation.layout.Row(Modifier.fillMaxSize().padding(start = collapsedH * .2f),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 AgentSegmentsRow(agentParts.leading, Color(live!!.accentColor), indicatorStyle(live),
-                                    motion.fraction < 1f, Modifier, trailingPad = false, showCounts = agentParts.showCounts)
+                                    !expansionSettled, Modifier, trailingPad = false, showCounts = agentParts.showCounts)
                             }
                         }
                         if (isSports) SharedSportsContent(live!!.sportsScore!!, collapsedH,
@@ -897,7 +953,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                             val p = motion.fraction.coerceIn(0f, 1f)
                             val detail = expansionPlacement().detail
                             val artReveal = if (motion.secondary && live == null) lerpFloat(detail, 1f, p) else 1f
-                            val baseAlpha = contentReveal * artReveal
+                            val baseAlpha = contentReveal() * artReveal
                             // Without a compact logo, the icon only appears as the header grows in.
                             val logoAlpha = if (agentParts != null) p else 1f
                             alpha = if (isSports) 0f else if (live?.isCall == true) baseAlpha * (1f - p) else baseAlpha * logoAlpha
@@ -907,13 +963,13 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                     )
                     val accent = np?.let { Color(it.staticArtworkAccentColor).brightAccent() } ?: Color(0xFF34C759)
                     IslandIndicator(np, live, accent,
-                        active = motion.fraction < 1f || live?.screenCapture != null || live?.transfer != null,
+                        active = !expansionSettled || live?.screenCapture != null || live?.transfer != null,
                         grouped = groupedPrimary && !motion.secondary, secondary = motion.secondary,
                         modifier = Modifier.graphicsLayer {
                             val p = motion.fraction.coerceIn(0f, 1f)
                             transformOrigin = TransformOrigin(0f, 0f)
                             val baseAlpha = (if (live != null && live.screenCapture == null && live.transfer == null) 1f - p else 1f) *
-                                (if (motion.secondary && live != null) lerpFloat(expansionPlacement().detail, 1f, p) else 1f) * contentReveal
+                                (if (motion.secondary && live != null) lerpFloat(expansionPlacement().detail, 1f, p) else 1f) * contentReveal()
                             alpha = if (isSports) 0f else if (live?.isCall == true) baseAlpha * (1f - p) else baseAlpha
 
                         },
@@ -929,15 +985,16 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                 val equalizer = measurables[3].measure(androidx.compose.ui.unit.Constraints.fixed(
                     indicatorWidth.roundToPx(), 20.dp.roundToPx(),
                 ))
-                val p = motion.fraction.coerceIn(0f, 1f)
-                val width = lerp(expansionPlacement().width.dp, expandedW, IslandGrowth.widthFraction(p)).roundToPx().coerceAtLeast(1)
-                val height = lerp(collapsedH, with(density) { full.height.toDp() }, IslandGrowth.heightFraction(p)).roundToPx().coerceAtLeast(1)
+                val raw = motion.fraction
+                val p = raw.coerceIn(0f, 1f)
+                val width = lerp(expansionPlacement().width.dp, expandedW, IslandGrowth.silhouetteWidthFraction(raw)).roundToPx().coerceAtLeast(1)
+                val height = lerp(collapsedH, with(density) { full.height.toDp() }, IslandGrowth.silhouetteHeightFraction(raw)).roundToPx().coerceAtLeast(1)
                 val sports = live?.sportsScore != null
                 val primaryCompact = measurables[1].measure(androidx.compose.ui.unit.Constraints.fixed(
                     if (sports) width else expansionPlacement().width.dp.roundToPx(),
                     if (sports) height else collapsedH.roundToPx()))
                 layout(width, height) {
-                    val cornerPx = lerp(collapsedH / 2, expandedCorner, p).toPx()
+                    val cornerPx = silhouetteCorner(raw).toPx()
                     val safeInset = IslandContentBounds.inset(width.toFloat(), height.toFloat(), cornerPx)
                     val maxRowHeight = if (live == null) maxOf(headerHeight.toPx(), 78.dp.toPx())
                         else maxOf(headerHeight.toPx(), full.height - headerHeight.toPx() - 24.dp.toPx())
@@ -948,9 +1005,14 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         (12f - 3f * ExpandedContentMotion.blurRadiusDp(p)).dp.toPx())
                     full.placeWithLayer(((width - full.width * contentScale) / 2f).roundToInt(),
                         ((height - contentEnvelopeHeight * contentScale) / 2f).roundToInt()) {
-                        scaleX = contentScale
-                        scaleY = contentScale
-                        alpha = reflow.contentAlpha(slots.primary)
+                        // Collapse: content blurs/fades with its rows and, independently, leaves
+                        // quickly while shrinking toward the camera (top-center).
+                        val presence = motion.contentPresence.value
+                        val exitScale = ExpandedContentMotion.exitScale(presence)
+                        scaleX = contentScale * exitScale
+                        scaleY = contentScale * exitScale
+                        translationX = ExpandedContentMotion.exitTranslationX(full.width * contentScale, presence)
+                        alpha = reflow.contentAlpha(slots.primary) * presence
                         // Placement already centers the scaled envelope. A center pivot would
                         // add a second (unscaledSize - scaledSize) / 2 offset down and right.
                         transformOrigin = TransformOrigin(0f, 0f)
@@ -983,7 +1045,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         arrivalPlacement.center - arrivalPlacement.width / 2f)
                     val cameraLocalY = cameraY - tuning.topOffsetDp
                     val artSize = lerp(collapsedH * (if (live == null) CompactArtworkFraction else compactLiveIconFraction), if (live != null) (if (live.isNavigation) 48.dp else 32.dp) else headerHeight, p)
-                    val arrivalReveal = contentReveal * expansionPlacement().alpha
+                    val arrivalReveal = contentReveal() * expansionPlacement().alpha
                     val reveal = 1f - (1f - arrivalReveal) * (1f - p)
                     val musicArtSize = if (motion.musicPeek)
                         MusicElementMorph.sharedSize(collapsedH.value * CompactArtworkFraction, 30f, 1f, p).dp

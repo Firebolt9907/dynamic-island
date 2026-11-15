@@ -1,8 +1,6 @@
 package com.island.dynamicisland.ui.island
 
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 
@@ -14,6 +12,6 @@ internal fun Modifier.expandedContentEntrance(appear: () -> Float, order: Int,
     translationY = ExpandedContentMotion.translationYDp(expansion, centerY,
         size.height / density, compactHeight).dp.toPx()
     val radius = ExpandedContentMotion.blurRadiusDp(expansion).dp.toPx()
-    renderEffect = if (alpha > 0f && radius > .01f) BlurEffect(radius, radius, TileMode.Decal) else null
+    renderEffect = if (alpha > 0f) BlurEffects.decal(radius) else null
     clip = false
 }
