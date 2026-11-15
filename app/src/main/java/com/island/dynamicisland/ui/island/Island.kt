@@ -993,18 +993,23 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                 val primaryCompact = measurables[1].measure(androidx.compose.ui.unit.Constraints.fixed(
                     if (sports) width else expansionPlacement().width.dp.roundToPx(),
                     if (sports) height else collapsedH.roundToPx()))
+                // Content is laid out in the spring's clamped frame: the overshoot only stretches the
+                // silhouette, and the card grows downward from a fixed top, so measuring against the
+                // overshooting height would push centered content ~1-2 dp away from the camera.
+                val contentHeight = minOf(height, lerp(collapsedH, with(density) { full.height.toDp() },
+                    IslandGrowth.heightFraction(p)).roundToPx().coerceAtLeast(1))
                 layout(width, height) {
-                    val cornerPx = silhouetteCorner(raw).toPx()
-                    val safeInset = IslandContentBounds.inset(width.toFloat(), height.toFloat(), cornerPx)
+                    val contentCornerPx = silhouetteCorner(p).toPx()
+                    val safeInset = IslandContentBounds.inset(width.toFloat(), contentHeight.toFloat(), contentCornerPx)
                     val maxRowHeight = if (live == null) maxOf(headerHeight.toPx(), 78.dp.toPx())
                         else maxOf(headerHeight.toPx(), full.height - headerHeight.toPx() - 24.dp.toPx())
                     val contentEnvelopeHeight = ExpandedContentMotion.envelopeHeight(p,
                         with(density) { full.height.toDp().value }, with(density) { maxRowHeight.toDp().value }, collapsedH.value).dp.toPx()
-                    val contentScale = IslandContentBounds.scale(width.toFloat(), height.toFloat(), cornerPx,
+                    val contentScale = IslandContentBounds.scale(width.toFloat(), contentHeight.toFloat(), contentCornerPx,
                         full.width.toFloat(), contentEnvelopeHeight,
                         (12f - 3f * ExpandedContentMotion.blurRadiusDp(p)).dp.toPx())
                     full.placeWithLayer(((width - full.width * contentScale) / 2f).roundToInt(),
-                        ((height - contentEnvelopeHeight * contentScale) / 2f).roundToInt()) {
+                        ((contentHeight - contentEnvelopeHeight * contentScale) / 2f).roundToInt()) {
                         // Collapse: content blurs/fades with its rows and, independently, leaves
                         // quickly while shrinking toward the camera (top-center).
                         val presence = motion.contentPresence.value
@@ -1054,13 +1059,13 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                     val renderedArtSize = if (capture) lerp(collapsedH * compactLiveIconFraction,
                         (10.dp / .55f) * contentScale, p) else if (live == null) musicArtSize else artSize
                     val musicContentLeft = (width - full.width * contentScale) / 2f
-                    val musicContentTop = (height - contentEnvelopeHeight * contentScale) / 2f
+                    val musicContentTop = (contentHeight - contentEnvelopeHeight * contentScale) / 2f
                     val musicBarsWidth = MusicElementMorph.sharedSize(collapsedH.value * CompactVisualizerWidthFraction, if (motion.musicPeek) 28f else 24f, if (motion.musicPeek) 1f else contentScale, p).dp
                     val musicBarsHeight = MusicElementMorph.sharedSize(collapsedH.value * CompactVisualizerHeightFraction, if (motion.musicPeek) 24f else 20f, if (motion.musicPeek) 1f else contentScale, p).dp
                     val artInternalInset = if (motion.musicPeek) 0f else musicArtSize.toPx() * p * (10f / musicHeaderHeight.value).coerceAtMost(.2f)
                     val musicCompactBarsTrail = (collapsedH * CompactVisualizerTrailingInset).toPx()
                     val sharedPlacement = MusicElementMorph.symmetricPlacement(
-                        width.toFloat(), height.toFloat(), safeInset,
+                        width.toFloat(), contentHeight.toFloat(), safeInset,
                         lerpFloat((collapsedH * .20f).toPx(), musicContentLeft + (if (motion.musicPeek) 10.dp else 22.dp).toPx() * contentScale, p),
                         lerpFloat(collapsedH.toPx() / 2f,
                             musicContentTop + (contentTop + headerHeight / 2).toPx() * contentScale, p),
