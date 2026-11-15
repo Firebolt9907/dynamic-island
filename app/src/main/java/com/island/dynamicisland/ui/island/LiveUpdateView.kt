@@ -48,9 +48,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
@@ -918,10 +916,16 @@ internal fun CompactSportsLiveActivity(score: SportsScore, height: Dp, grouped: 
                         compact = compactTicker)
                     Text(name.orEmpty(), color = teamColor, fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        // Reveals with the expanded rows (the status beside it is row 0) instead of
+                        // ahead of them. This layer already travels with its team, so only the
+                        // row's opacity, softness and scale apply, not its vertical travel.
                         modifier = Modifier.graphicsLayer {
-                            alpha = p()
-                            val radius = ExpandedContentMotion.blurRadiusDp(p()).dp.toPx()
-                            renderEffect = if (alpha > 0f && radius > .01f) BlurEffect(radius, radius, TileMode.Decal) else null
+                            val reveal = ExpandedContentMotion.rowReveal(p(), 0)
+                            alpha = reveal
+                            transformOrigin = TeamNameRevealOrigin
+                            scaleX = ExpandedContentMotion.rowScale(reveal)
+                            scaleY = scaleX
+                            renderEffect = if (reveal > 0f) BlurEffects.decal(ExpandedContentMotion.rowBlurDp(reveal).dp.toPx()) else null
                             clip = false
                         })
                     val delta = if (leading) celebration?.deltaOne ?: 0 else celebration?.deltaTwo ?: 0
@@ -1004,6 +1008,9 @@ internal fun CompactSportsLiveActivity(score: SportsScore, height: Dp, grouped: 
         }
     }
 }
+
+/** Team names grow away from the logo and score above them, like expanded rows. */
+private val TeamNameRevealOrigin = TransformOrigin(.5f, 0f)
 
 /**
  * Lays out text typeset at a fixed size at [scale] of that size, scaled about its top-left, so a
