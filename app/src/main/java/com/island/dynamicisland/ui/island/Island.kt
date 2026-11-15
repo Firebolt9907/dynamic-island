@@ -657,6 +657,10 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
     // Composition needs only whether expansion has settled; read the spring itself in layers.
     val expansionSettled by remember(motion) { derivedStateOf { motion.fraction >= IslandGrowth.settledProgress } }
     val shadowPath = remember { Path() }
+    // One spring drives the whole silhouette: width, height and corner radius are read from the
+    // same raw value, which may follow the expansion's small overshoot; content uses it clamped.
+    fun silhouetteCorner(raw: Float) =
+        lerp(collapsedH / 2, expandedCorner, IslandGrowth.cornerFraction(raw))
     val trackChanges = remember { MusicTrackChangeTracker() }
     LaunchedEffect(nowPlaying?.trackIdentity) {
         val changed = trackChanges.changed(nowPlaying)
@@ -739,11 +743,12 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
             // on a stable surface, so its falloff isn't cropped by the touch window.
             // A wider, denser halo separates the black card from busy backgrounds.
             Canvas(Modifier.blur(32.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)) {
-                val p = motion.fraction.coerceIn(0f, 1f)
-                val w = lerp(expansionPlacement().width.dp, expandedW, IslandGrowth.widthFraction(p)).toPx()
-                val h = lerp(collapsedH, expandedH, IslandGrowth.heightFraction(p)).toPx()
+                val raw = motion.fraction
+                val p = raw.coerceIn(0f, 1f)
+                val w = lerp(expansionPlacement().width.dp, expandedW, IslandGrowth.silhouetteWidthFraction(raw)).toPx()
+                val h = lerp(collapsedH, expandedH, IslandGrowth.silhouetteHeightFraction(raw)).toPx()
                 val x = size.width / 2f + (tuning.centerXOffsetDp + expansionPlacement().center).dp.toPx() * (1f - p) - w / 2f
-                val corner = lerp(collapsedH / 2, expandedCorner, p).toPx()
+                val corner = silhouetteCorner(raw).toPx()
                 drawSquircle(
                     Color.Black.copy(alpha = (0.26f + 0.64f * p) * expansionPlacement().alpha),
                     topLeft = Offset(x - 6.dp.toPx() * p,
@@ -774,7 +779,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         collapsedAlpha = if (selection == IslandActivities.MUSIC) .45f else 1f,
                         smoothing = cornerSmoothing) {
                         with(density) {
-                            lerp(collapsedH / 2, expandedCorner, motion.fraction.coerceIn(0f, 1f)).toPx()
+                            silhouetteCorner(motion.fraction).toPx()
                         }
                     }
                     .background(Color.Black)
@@ -980,15 +985,16 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                 val equalizer = measurables[3].measure(androidx.compose.ui.unit.Constraints.fixed(
                     indicatorWidth.roundToPx(), 20.dp.roundToPx(),
                 ))
-                val p = motion.fraction.coerceIn(0f, 1f)
-                val width = lerp(expansionPlacement().width.dp, expandedW, IslandGrowth.widthFraction(p)).roundToPx().coerceAtLeast(1)
-                val height = lerp(collapsedH, with(density) { full.height.toDp() }, IslandGrowth.heightFraction(p)).roundToPx().coerceAtLeast(1)
+                val raw = motion.fraction
+                val p = raw.coerceIn(0f, 1f)
+                val width = lerp(expansionPlacement().width.dp, expandedW, IslandGrowth.silhouetteWidthFraction(raw)).roundToPx().coerceAtLeast(1)
+                val height = lerp(collapsedH, with(density) { full.height.toDp() }, IslandGrowth.silhouetteHeightFraction(raw)).roundToPx().coerceAtLeast(1)
                 val sports = live?.sportsScore != null
                 val primaryCompact = measurables[1].measure(androidx.compose.ui.unit.Constraints.fixed(
                     if (sports) width else expansionPlacement().width.dp.roundToPx(),
                     if (sports) height else collapsedH.roundToPx()))
                 layout(width, height) {
-                    val cornerPx = lerp(collapsedH / 2, expandedCorner, p).toPx()
+                    val cornerPx = silhouetteCorner(raw).toPx()
                     val safeInset = IslandContentBounds.inset(width.toFloat(), height.toFloat(), cornerPx)
                     val maxRowHeight = if (live == null) maxOf(headerHeight.toPx(), 78.dp.toPx())
                         else maxOf(headerHeight.toPx(), full.height - headerHeight.toPx() - 24.dp.toPx())

@@ -299,9 +299,9 @@ internal class IslandMotion(private val scope: CoroutineScope) {
 
 private const val MERGE_INTENT_MS = 80
 private const val PEEK_GROWTH_AFTER_MERGE = .6f
-/** An unrequested peek eases in more gently than a held press; still critically damped. */
-private val peekSpring = IslandGrowth.spec(620)
+/** An unrequested peek eases in a little more gently than a held press, with less bounce. */
+private val peekSpring = IslandGrowth.spec(620, dampingRatio = .85f)
 private const val PRESS_PHASE_MS = 220
 private val reboundSpring = spring<Float>(dampingRatio = 0.48f, stiffness = 900f, visibilityThreshold = 0.0005f)
 private val anticipationSpring = spring<Float>(dampingRatio = 1f, stiffness = 1100f)
-private val collapseSpring = spring<Float>(dampingRatio = 1f, stiffness = 195f)
+private val collapseSpring = IslandGrowth.collapse
