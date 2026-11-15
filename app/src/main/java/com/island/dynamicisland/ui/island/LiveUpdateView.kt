@@ -608,12 +608,20 @@ private fun ExpandedLiveUpdateContent(live: LiveUpdate, appear: () -> Float, int
                 }
             }
         }
-        if (!live.isNavigation && !isSports && (live.indeterminate || live.progress != null)) {
+        val steps = live.steps?.takeIf { live.progressStyle == null }
+        if (!live.isNavigation && !isSports && steps != null) {
+            // Order/ride stages replace a generic bar, which can't say which stage is current.
+            Spacer(Modifier.height(12.dp))
+            LiveActivityReveal(appear, 2, compactHeight, topPadding) { ActivityStepTracker(steps, liveAccent) }
+        } else if (!live.isNavigation && !isSports && (live.indeterminate || live.progress != null)) {
             Spacer(Modifier.height(if (live.transfer != null) 6.dp else 12.dp))
             LiveActivityReveal(appear, 2, compactHeight, topPadding) {
                 if (live.indeterminate && live.transfer?.paused != true) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(4.dp), color = liveAccent)
                 else live.progress?.let { progress ->
-                    if (live.progressStyle != null) LiveProgressTrack(live.progressStyle, progress, liveAccent, active = stopwatchActive)
+                    if (live.progressStyle != null) Column {
+                        LiveProgressTrack(live.progressStyle, progress, liveAccent, active = stopwatchActive)
+                        live.steps?.caption?.let { StepCaption(it, Modifier.padding(horizontal = 8.dp)) }
+                    }
                     else {
                         val displayedProgress = rememberLiveProgress(progress, active = stopwatchActive)
                         LinearProgressIndicator(progress = { displayedProgress.value },

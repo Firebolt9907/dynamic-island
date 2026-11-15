@@ -48,6 +48,8 @@ data class LiveUpdate(
     val keyValue: ActivityKeyValue? = null,
     val secondaryValue: ActivityKeyValue? = null,
     val maneuver: NavigationManeuver? = null,
+    /** Ordered order/ride stages for the expanded bottom region. */
+    val steps: ActivitySteps? = null,
 )
 
 object LiveUpdateRepository {
@@ -363,5 +365,7 @@ fun readLiveUpdate(context: Context, sbn: StatusBarNotification): LiveUpdate? {
         maneuver = if (navigation) navigationManeuver(title, text(Notification.EXTRA_TEXT), text(Notification.EXTRA_BIG_TEXT)) else null,
         keyValue = activityKeyValue(activityCategory, parsed.title, parsed.text, parsed.details, parsed.status),
         secondaryValue = activitySecondaryValue(activityCategory, parsed.title, parsed.text, parsed.details),
+        steps = activitySteps(activityCategory, parsed.title, parsed.status, parsed.text, parsed.progress,
+            parsed.progressStyle?.points?.map(LiveProgressPoint::fraction).orEmpty()),
     )
 }
