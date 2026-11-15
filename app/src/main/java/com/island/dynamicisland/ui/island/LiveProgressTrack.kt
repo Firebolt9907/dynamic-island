@@ -23,7 +23,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
+import android.os.SystemClock
+import androidx.compose.runtime.State
+import androidx.compose.runtime.produceState
 import com.island.dynamicisland.live.ActivitySteps
+import com.island.dynamicisland.live.Countdown
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import com.island.dynamicisland.live.LiveProgressSegment
 import com.island.dynamicisland.live.LiveProgressStyle
 
@@ -134,3 +140,19 @@ internal fun StepCaption(caption: String, modifier: Modifier = Modifier) {
     Text(caption, modifier.padding(top = 6.dp), color = Color.White, fontSize = 11.sp, lineHeight = 14.sp,
         fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
+
+/**
+ * A timer's remaining share of its full length, for draw-phase readers. Updates about once
+ * per degree of a ring (at most once a second), and not at all while paused or [active] is off.
+ */
+@Composable
+internal fun rememberCountdownFraction(countdown: Countdown?, active: Boolean = true): State<Float> =
+    produceState(countdown?.remainingFractionAt(SystemClock.elapsedRealtime()) ?: 0f, countdown, active) {
+        val clock = countdown ?: return@produceState
+        val step = ((clock.totalMs ?: 0L) / 360L).coerceIn(100L, 1000L)
+        value = clock.remainingFractionAt(SystemClock.elapsedRealtime()) ?: 0f
+        while (active && clock.pausedRemainingMs == null && isActive && clock.remainingAt(SystemClock.elapsedRealtime()) > 0L) {
+            delay(step)
+            value = clock.remainingFractionAt(SystemClock.elapsedRealtime()) ?: 0f
+        }
+    }

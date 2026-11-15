@@ -350,11 +350,18 @@ fun readLiveUpdate(context: Context, sbn: StatusBarNotification): LiveUpdate? {
         customCountdownClock(it.deadlineElapsedMs, postedElapsed, countdownPausedByActions(parsed.actions.map(LiveAction::title)))
     }
     val navigation = parsed.isNavigation || activityCategory == ActivityCategory.NAVIGATION
+    val countdown = (parsed.countdown ?: customClock)?.let { timer ->
+        // Clock states the length ("5 min timer"); otherwise keep the total from the first post seen.
+        val stated = statedTimerDurationMs(listOf(title, text(Notification.EXTRA_TEXT), customCountdown?.label.orEmpty(),
+            clock?.label.orEmpty()))
+        timer.copy(totalMs = countdownTotalMs(stated, LiveUpdateRepository.get(sbn.key)?.countdown?.totalMs,
+            timer.remainingAt(android.os.SystemClock.elapsedRealtime())))
+    }
     return parsed.copy(
         // ActivityKit shows at most two buttons; housekeeping actions yield to task controls.
         actions = if (isCall) parsed.actions
             else primaryActionIndices(parsed.actions.map(LiveAction::title)).map { parsed.actions[it] },
-        countdown = parsed.countdown ?: customClock,
+        countdown = countdown,
         // The custom layout only hosted the timer; the island draws the countdown itself.
         customContent = if (customClock != null && parsed.customParts == null) null else parsed.customContent,
         category = activityCategory,
