@@ -610,9 +610,10 @@ private fun ExpandedLiveUpdateContent(live: LiveUpdate, appear: () -> Float, int
                 }
             }
         }
-        val steps = live.steps?.takeIf { live.progressStyle == null }
+        // Without source progress, order/ride stages fill the bottom region. A source's own bar
+        // (a driver's approach, a styled ProgressStyle) is kept, captioned with the stage.
+        val steps = live.steps?.takeIf { live.progressStyle == null && live.progress == null }
         if (!live.isNavigation && !isSports && steps != null) {
-            // Order/ride stages replace a generic bar, which can't say which stage is current.
             Spacer(Modifier.height(12.dp))
             LiveActivityReveal(appear, 2, compactHeight, topPadding) { ActivityStepTracker(steps, liveAccent) }
         } else if (!live.isNavigation && !isSports && (live.indeterminate || live.progress != null)) {
@@ -624,12 +625,13 @@ private fun ExpandedLiveUpdateContent(live: LiveUpdate, appear: () -> Float, int
                         LiveProgressTrack(live.progressStyle, progress, liveAccent, active = stopwatchActive)
                         live.steps?.caption?.let { StepCaption(it, Modifier.padding(horizontal = 8.dp)) }
                     }
-                    else {
+                    else Column {
                         val displayedProgress = rememberLiveProgress(progress, active = stopwatchActive)
                         LinearProgressIndicator(progress = { displayedProgress.value },
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(4.dp),
                             color = liveAccent, trackColor = liveAccent.copy(alpha = .18f),
                             gapSize = 0.dp, drawStopIndicator = {})
+                        live.steps?.caption?.let { StepCaption(it, Modifier.padding(horizontal = 8.dp)) }
                     }
                 }
             }
