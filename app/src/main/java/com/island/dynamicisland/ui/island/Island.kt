@@ -789,8 +789,12 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         alpha = expansionPlacement().alpha
                         val bounce = if (touchedKey == selection)
                             motion.pressScale.value else 1f
-                        scaleX = bounce
-                        scaleY = bounce
+                        // Landing squash about the top edge (toward the camera), composed with
+                        // the center-pivoted press bounce: lift by the squash's share of the scale.
+                        val squash = motion.landingSquash.value
+                        scaleX = bounce * (1f + squash * .5f)
+                        scaleY = bounce * (1f - squash)
+                        translationY = -size.height / 2f * bounce * squash
                         // No shape: islandEdge draws and clips the silhouette, and an unused
                         // per-frame SquircleShape only rebuilt a layer outline on every frame.
                         clip = false
