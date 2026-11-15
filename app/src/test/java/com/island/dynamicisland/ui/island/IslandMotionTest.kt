@@ -610,4 +610,56 @@ class IslandMotionTest {
         val left = ExpandedContentMotion.exitTranslationX(width, presence)
         assertEquals(width / 2f, left + scaled / 2f, 1e-4f)
     }
+
+    @Test fun collapseLandsWithASmallSquashThatSettles() = runTest {
+        val frames = MotionTestFrames()
+        val motion = IslandMotion(CoroutineScope(backgroundScope.coroutineContext + frames.clock))
+        motion.expandAutomatically(fromSecondary = false, mergeCompanions = false)
+        repeat(150) { frames.step(this, 16) }
+        assertEquals(1f, motion.fraction, 0f)
+        assertEquals(0f, motion.landingSquash.value, 0f)
+        motion.dismiss()
+        var peak = 0f
+        var peakFraction = 1f
+        repeat(120) {
+            frames.step(this, 8)
+            if (motion.landingSquash.value > peak) {
+                peak = motion.landingSquash.value
+                peakFraction = motion.fraction
+            }
+            assertTrue(motion.landingSquash.value <= .02f)
+        }
+        assertTrue("peak $peak", peak in .005f..0.02f)
+        // It lands: the card is already compact to the eye when the squash peaks.
+        assertTrue(peakFraction < .03f)
+        assertEquals(0f, motion.landingSquash.value, .0005f)
+        assertFalse(motion.previewActive)
+    }
+
+    @Test fun aFastFlickNeverSquashesMoreThanTwoPercent() = runTest {
+        val frames = MotionTestFrames()
+        val motion = IslandMotion(CoroutineScope(backgroundScope.coroutineContext + frames.clock))
+        motion.expandAutomatically(fromSecondary = false, mergeCompanions = false)
+        repeat(150) { frames.step(this, 16) }
+        assertTrue(motion.beginCompactDrag())
+        motion.dragCompact(-80f, 200f)
+        assertTrue(motion.finishCompactDrag(-8000f, 200f))
+        repeat(120) {
+            frames.step(this, 8)
+            assertTrue(motion.landingSquash.value <= .0201f)
+        }
+        assertEquals(0f, motion.landingSquash.value, .0005f)
+    }
+
+    @Test fun aTapReboundDoesNotLand() = runTest {
+        val frames = MotionTestFrames()
+        val motion = IslandMotion(CoroutineScope(backgroundScope.coroutineContext + frames.clock))
+        motion.press(hasMedia = true, longPressTimeoutMs = 400L) {}
+        repeat(20) { frames.step(this, 16) }
+        motion.releaseTap()
+        repeat(80) {
+            frames.step(this, 8)
+            assertEquals(0f, motion.landingSquash.value, 0f)
+        }
+    }
 }

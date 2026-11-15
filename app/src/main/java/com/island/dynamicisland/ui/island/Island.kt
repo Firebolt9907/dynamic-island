@@ -47,8 +47,9 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.node.invalidateDraw
@@ -581,11 +582,24 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                 android.util.Log.d("IslandSwitch", message)
         }, reflow = reflow) }
     placementMotion.cameraCenter = (cameraGuide?.centerXFromScreenCenterDp ?: tuning.centerXOffsetDp) - tuning.centerXOffsetDp
+    placementMotion.compactHeight = collapsedH.value
     LaunchedEffect(destinationPlacements) {
         // Inside the lens nothing is visible, so the new layout is adopted outright.
         if (reflow.hidden) placementMotion.snap(destinationPlacements)
-        else placementMotion.retarget(destinationPlacements)
+        else placementMotion.retarget(destinationPlacements, slots.primary)
     }
+    // Departing activities keep their last content until they have merged back into the pill.
+    val departingContent = remember { mutableMapOf<String, com.island.dynamicisland.live.LiveUpdate>() }
+    activities.forEach { departingContent[it.key] = it }
+    val departingShown = placementMotion.departingKeys.filter { it !in slots.keys }
+    departingContent.keys.retainAll(activities.map { it.key }.toSet() + departingShown)
+    // Side activities that can be joined to the pill by a liquid neck while they split or merge.
+    val neckKeys = slots.secondaries + departingShown
+    val neckFill = remember { Path() }
+    val neckRim = remember { Path() }
+    val neckPatch = remember { Path() }
+    val neckStrokeWidth = with(LocalDensity.current) { 3.dp.toPx() }
+    val neckStroke = remember(neckStrokeWidth) { Stroke(width = neckStrokeWidth) }
     // Keyed on holding rather than the request, which clears the moment the slots swap.
     LaunchedEffect(presentedSlots, holdingSlots, musicPeekStaged) {
         // A peek sequences the camera itself; its end restarts this with the full set.
@@ -742,22 +756,30 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
             // Only the shadow is blurred. It lives outside the card's clipping layer and
             // on a stable surface, so its falloff isn't cropped by the touch window.
             // A wider, denser halo separates the black card from busy backgrounds.
-            Canvas(Modifier.blur(32.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)) {
-                val raw = motion.fraction
-                val p = raw.coerceIn(0f, 1f)
-                val w = lerp(expansionPlacement().width.dp, expandedW, IslandGrowth.silhouetteWidthFraction(raw)).toPx()
-                val h = lerp(collapsedH, expandedH, IslandGrowth.silhouetteHeightFraction(raw)).toPx()
-                val x = size.width / 2f + (tuning.centerXOffsetDp + expansionPlacement().center).dp.toPx() * (1f - p) - w / 2f
-                val corner = silhouetteCorner(raw).toPx()
-                drawSquircle(
-                    Color.Black.copy(alpha = (0.26f + 0.64f * p) * expansionPlacement().alpha),
-                    topLeft = Offset(x - 6.dp.toPx() * p,
-                        lerp(tuning.topOffsetDp.dp, expandedTop, p).toPx() - 6.dp.toPx() * p),
-                    size = Size(w + 12.dp.toPx() * p, h + 12.dp.toPx() * p),
-                    radius = corner,
-                    smoothing = cornerSmoothing,
-                    path = shadowPath,
-                )
+            // Blurred at quarter resolution with a matching sigma: the same 32 dp halo, but
+            // each morph frame filters ~1/16 of the display-wide layer's pixels.
+            Canvas(Modifier.reducedResolutionBlur { with(density) { 32.dp.toPx() } }) {
+                val shadowAlpha = expansionPlacement().alpha
+                if (shadowAlpha <= 0f) return@Canvas
+                // Draw in full-size coordinates; the layer scales this back up.
+                scale(1f / IslandShadow.FACTOR, 1f / IslandShadow.FACTOR, Offset.Zero) {
+                    val raw = motion.fraction
+                    val p = raw.coerceIn(0f, 1f)
+                    val w = lerp(expansionPlacement().width.dp, expandedW, IslandGrowth.silhouetteWidthFraction(raw)).toPx()
+                    val h = lerp(collapsedH, expandedH, IslandGrowth.silhouetteHeightFraction(raw)).toPx()
+                    val fullWidth = size.width * IslandShadow.FACTOR
+                    val x = fullWidth / 2f + (tuning.centerXOffsetDp + expansionPlacement().center).dp.toPx() * (1f - p) - w / 2f
+                    val corner = silhouetteCorner(raw).toPx()
+                    drawSquircle(
+                        Color.Black.copy(alpha = (0.26f + 0.64f * p) * shadowAlpha),
+                        topLeft = Offset(x - 6.dp.toPx() * p,
+                            lerp(tuning.topOffsetDp.dp, expandedTop, p).toPx() - 6.dp.toPx() * p),
+                        size = Size(w + 12.dp.toPx() * p, h + 12.dp.toPx() * p),
+                        radius = corner,
+                        smoothing = cornerSmoothing,
+                        path = shadowPath,
+                    )
+                }
             }
             androidx.compose.ui.layout.Layout(
                 modifier = Modifier
@@ -767,11 +789,55 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         alpha = expansionPlacement().alpha
                         val bounce = if (touchedKey == selection)
                             motion.pressScale.value else 1f
-                        scaleX = bounce
-                        scaleY = bounce
+                        // Landing squash about the top edge (toward the camera), composed with
+                        // the center-pivoted press bounce: lift by the squash's share of the scale.
+                        val squash = motion.landingSquash.value
+                        scaleX = bounce * (1f + squash * .5f)
+                        scaleY = bounce * (1f - squash)
+                        translationY = -size.height / 2f * bounce * squash
                         // No shape: islandEdge draws and clips the silhouette, and an unused
                         // per-frame SquircleShape only rebuilt a layer outline on every frame.
                         clip = false
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        // Liquid split/merge: bridge the pill and any droplet budding off it.
+                        if (neckKeys.isEmpty() || reflow.active || motion.transferringActivities) return@drawWithContent
+                        val bounce = if (touchedKey == selection) motion.pressScale.value else 1f
+                        val fade = (1f - motion.fraction / .08f).coerceIn(0f, 1f) *
+                            (1f - kotlin.math.abs(bounce - 1f) / .04f).coerceIn(0f, 1f)
+                        if (fade <= 0f) return@drawWithContent
+                        val pill = expansionPlacement()
+                        val pxPerDp = density.density
+                        val originX = size.width / 2f - pill.center * pxPerDp
+                        val heightPx = collapsedH.toPx()
+                        val edgeColor = if (selection == IslandActivities.MUSIC) musicEdge else neutralEdge
+                        val edgeAlpha = edgeColor.alpha * (if (selection == IslandActivities.MUSIC) .45f else 1f)
+                        neckKeys.forEach { neckKey ->
+                            val bubble = placementMotion.frame(neckKey, ActivityPlacement(0f, 0f, 0f, 0f))
+                            val alpha = fade * bubble.alpha
+                            if (alpha <= 0f) return@forEach
+                            val side = if (bubble.center < pill.center) -1f else 1f
+                            val pillEdge = pill.center + side * pill.width / 2f
+                            val bubbleEdge = bubble.center - side * bubble.width / 2f
+                            if (side * (bubbleEdge - pillEdge) < 1.5f) {
+                                // Overlapping: hide the pill's rim where it crosses the droplet,
+                                // in a band at the cap that stays clear of the compact content.
+                                val bandInner = originX + (pillEdge - side * collapsedH.value * .17f) * pxPerDp
+                                val bandOuter = originX + (pillEdge + side * 1.5f) * pxPerDp
+                                clipRect(left = minOf(bandInner, bandOuter), top = -heightPx,
+                                    right = maxOf(bandInner, bandOuter), bottom = heightPx * 2f) {
+                                    drawSquircle(Color.Black.copy(alpha = alpha),
+                                        Offset(originX + (bubble.center - bubble.width / 2f) * pxPerDp, 0f),
+                                        Size(bubble.width * pxPerDp, heightPx), heightPx / 2f, path = neckPatch)
+                                }
+                            }
+                            val neck = ActivityDroplet.neck(pill, bubble, collapsedH.value) ?: return@forEach
+                            ActivityDroplet.neckPath(neck, neckRim, originX, pxPerDp, heightPx / 2f, closed = false)
+                            drawPath(neckRim, edgeColor.copy(alpha = edgeAlpha * alpha), style = neckStroke)
+                            ActivityDroplet.neckPath(neck, neckFill, originX, pxPerDp, heightPx / 2f, closed = true)
+                            drawPath(neckFill, Color.Black.copy(alpha = alpha))
+                        }
                     }
                     .islandEdge(if (selection == IslandActivities.MUSIC) musicEdge else neutralEdge,
                         expansion = { motion.fraction },
@@ -993,18 +1059,23 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                 val primaryCompact = measurables[1].measure(androidx.compose.ui.unit.Constraints.fixed(
                     if (sports) width else expansionPlacement().width.dp.roundToPx(),
                     if (sports) height else collapsedH.roundToPx()))
+                // Content is laid out in the spring's clamped frame: the overshoot only stretches the
+                // silhouette, and the card grows downward from a fixed top, so measuring against the
+                // overshooting height would push centered content ~1-2 dp away from the camera.
+                val contentHeight = minOf(height, lerp(collapsedH, with(density) { full.height.toDp() },
+                    IslandGrowth.heightFraction(p)).roundToPx().coerceAtLeast(1))
                 layout(width, height) {
-                    val cornerPx = silhouetteCorner(raw).toPx()
-                    val safeInset = IslandContentBounds.inset(width.toFloat(), height.toFloat(), cornerPx)
+                    val contentCornerPx = silhouetteCorner(p).toPx()
+                    val safeInset = IslandContentBounds.inset(width.toFloat(), contentHeight.toFloat(), contentCornerPx)
                     val maxRowHeight = if (live == null) maxOf(headerHeight.toPx(), 78.dp.toPx())
                         else maxOf(headerHeight.toPx(), full.height - headerHeight.toPx() - 24.dp.toPx())
                     val contentEnvelopeHeight = ExpandedContentMotion.envelopeHeight(p,
                         with(density) { full.height.toDp().value }, with(density) { maxRowHeight.toDp().value }, collapsedH.value).dp.toPx()
-                    val contentScale = IslandContentBounds.scale(width.toFloat(), height.toFloat(), cornerPx,
+                    val contentScale = IslandContentBounds.scale(width.toFloat(), contentHeight.toFloat(), contentCornerPx,
                         full.width.toFloat(), contentEnvelopeHeight,
                         (12f - 3f * ExpandedContentMotion.blurRadiusDp(p)).dp.toPx())
                     full.placeWithLayer(((width - full.width * contentScale) / 2f).roundToInt(),
-                        ((height - contentEnvelopeHeight * contentScale) / 2f).roundToInt()) {
+                        ((contentHeight - contentEnvelopeHeight * contentScale) / 2f).roundToInt()) {
                         // Collapse: content blurs/fades with its rows and, independently, leaves
                         // quickly while shrinking toward the camera (top-center).
                         val presence = motion.contentPresence.value
@@ -1054,13 +1125,13 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                     val renderedArtSize = if (capture) lerp(collapsedH * compactLiveIconFraction,
                         (10.dp / .55f) * contentScale, p) else if (live == null) musicArtSize else artSize
                     val musicContentLeft = (width - full.width * contentScale) / 2f
-                    val musicContentTop = (height - contentEnvelopeHeight * contentScale) / 2f
+                    val musicContentTop = (contentHeight - contentEnvelopeHeight * contentScale) / 2f
                     val musicBarsWidth = MusicElementMorph.sharedSize(collapsedH.value * CompactVisualizerWidthFraction, if (motion.musicPeek) 28f else 24f, if (motion.musicPeek) 1f else contentScale, p).dp
                     val musicBarsHeight = MusicElementMorph.sharedSize(collapsedH.value * CompactVisualizerHeightFraction, if (motion.musicPeek) 24f else 20f, if (motion.musicPeek) 1f else contentScale, p).dp
                     val artInternalInset = if (motion.musicPeek) 0f else musicArtSize.toPx() * p * (10f / musicHeaderHeight.value).coerceAtMost(.2f)
                     val musicCompactBarsTrail = (collapsedH * CompactVisualizerTrailingInset).toPx()
                     val sharedPlacement = MusicElementMorph.symmetricPlacement(
-                        width.toFloat(), height.toFloat(), safeInset,
+                        width.toFloat(), contentHeight.toFloat(), safeInset,
                         lerpFloat((collapsedH * .20f).toPx(), musicContentLeft + (if (motion.musicPeek) 10.dp else 22.dp).toPx() * contentScale, p),
                         lerpFloat(collapsedH.toPx() / 2f,
                             musicContentTop + (contentTop + headerHeight / 2).toPx() * contentScale, p),
@@ -1222,7 +1293,8 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         collapsedAlpha = if (activityKey == IslandActivities.MUSIC) .45f else 1f) { with(density) { (collapsedH / 2).toPx() } }
                     .background(Color.Black)) {
                     Box(Modifier.graphicsLayer {
-                        alpha = reflow.contentAlpha(activityKey)
+                        // A droplet shows its content only once it has split from the pill.
+                        alpha = reflow.contentAlpha(activityKey) * ActivityDroplet.contentAlpha(arrivalFrame().presence)
                         // Swell with the bubble's entrance overshoot, and scale with the content fade.
                         scaleX = placementMotion.overshootScale(activityKey) * ActivityBubbleMotion.fadeScale(alpha)
                         scaleY = scaleX
@@ -1234,6 +1306,21 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                     }
                 }
             }
+                }
+            }
+            // Removed side activities stay drawn while they merge back into the pill's end cap.
+            departingShown.forEach { activityKey ->
+                key(activityKey) {
+                    val music = activityKey == IslandActivities.MUSIC
+                    DepartingActivityBubble(placementMotion, activityKey, collapsedH,
+                        if (music) musicEdge else neutralEdge) {
+                        // Without its retained activity, a live bubble merges back empty rather
+                        // than falling through to music artwork.
+                        if (music || departingContent[activityKey] != null) SecondaryActivityContent(np ?: departedMusic.value, departingContent[activityKey],
+                            activityKey == IslandActivities.MUSIC, collapsedH,
+                            { placementMotion.frame(activityKey, ActivityPlacement(0f, 0f, 0f, 0f)).detail },
+                            scoresOnly = scoresOnly)
+                    }
                 }
             }
             Box(Modifier.layout { measurable, _ ->
@@ -1276,6 +1363,9 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                 with(density) { (if (travelsInward) kotlin.math.abs(targetLeft - position.left).dp + maxOf(targetWidth, arrivalFrame.width.dp) else arrivalFrame.width.dp).roundToPx() },
                 with(density) { (if (travelsInward) position.topOffset.dp + collapsedH else collapsedH).roundToPx() }))
         }
+        val departingBubbles = departingShown.indices.map { index ->
+            measurables[2 + slots.secondaries.size + index].measure(constraints.copy(minWidth = 0, minHeight = 0))
+        }
         val primaryCompanion = measurables.last().measure(androidx.compose.ui.unit.Constraints.fixed(
             with(density) { primaryCompanionPlacement().width.dp.roundToPx() }, with(density) { collapsedH.roundToPx() }))
         layout(constraints.maxWidth, constraints.maxHeight) {
@@ -1286,6 +1376,13 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
             shadow.place(0, 0)
             // The central card stays above every unselected merging bubble.
             pill.place(left, top, zIndex = 1f)
+            departingShown.forEachIndexed { index, activityKey ->
+                val frame = placementMotion.frame(activityKey, ActivityPlacement(0f, 0f, 0f, 0f))
+                // Beneath the pill and the remaining bubbles: it sinks into the end cap.
+                departingBubbles[index].place(with(density) {
+                    (displayWidth / 2f + tuning.centerXOffsetDp + frame.center - frame.width / 2f).dp.roundToPx()
+                }, top, zIndex = -1f)
+            }
             val companion = primaryCompanionPlacement()
             // Once a selected side card is compact, the camera/primary covers
             // its return overlap. Switch while the primary companion is invisible.
@@ -1310,7 +1407,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                     // Only the selected activity may sit above the card. Pair companions
                     // return underneath it, just like companions in the three-activity layout.
                     zIndex = if (ownsPromotion) 2f else 0f)
-                val visible = placementMotion.progress.value >= .98f && reflow.pressable && progress < .25f && (!motion.transferringActivities || ownsPromotion) &&
+                val visible = placementMotion.nearlySettled && reflow.pressable && progress < .25f && (!motion.transferringActivities || ownsPromotion) &&
                     movingLeft >= 0 && movingLeft + width <= constraints.maxWidth && movingTop + with(density) { collapsedH.roundToPx() } <= constraints.maxHeight
                 ActivityTouchBounds(activityKey, movingLeft, movingTop, if (visible) width else 0,
                     if (visible) with(density) { collapsedH.roundToPx() } else 0)
@@ -1374,3 +1471,32 @@ private const val LAUNCH_ANTICIPATION_MIN_MS = 600L
 /** Give up on a launch the system never confirms, e.g. a notification opening another package. */
 private const val LAUNCH_ANTICIPATION_TIMEOUT_MS = 1_600L
 private class PeekLensHidden : kotlinx.coroutines.CancellationException("peek inside lens")
+
+/** A removed side activity, drawn only while it merges back into the pill's end cap. */
+@Composable
+private fun DepartingActivityBubble(placementMotion: ActivityPlacementMotion, activityKey: String,
+                                    height: androidx.compose.ui.unit.Dp, edge: Color,
+                                    content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    fun frame() = placementMotion.frame(activityKey, ActivityPlacement(0f, 0f, 0f, 0f))
+    Box(Modifier.layout { measurable, _ ->
+        val child = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(
+            frame().width.dp.roundToPx().coerceAtLeast(1), height.roundToPx()))
+        layout(child.width, child.height) { child.place(0, 0) }
+    }.graphicsLayer {
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+        val alpha = frame().alpha
+        this.alpha = alpha
+        scaleX = ActivityBubbleMotion.fadeScale(alpha)
+        scaleY = scaleX
+        clip = false
+    }.islandEdge(edge, expansion = { 0f },
+        collapsedAlpha = if (activityKey == IslandActivities.MUSIC) .45f else 1f) { with(density) { (height / 2).toPx() } }
+        .background(Color.Black)) {
+        Box(Modifier.graphicsLayer {
+            alpha = ActivityDroplet.contentAlpha(frame().presence)
+            scaleX = ActivityBubbleMotion.fadeScale(alpha)
+            scaleY = scaleX
+        }, propagateMinConstraints = true) { content() }
+    }
+}

@@ -96,6 +96,8 @@ fun AlbumArt(np: NowPlaying?, size: androidx.compose.ui.unit.Dp, corner: android
         !com.island.dynamicisland.power.LocalInteractionMotionAllowed.current
     val playbackScale by rememberArtworkPlaybackScale(np?.isPlaying != false, animate = !reduceMotion)
     val flip = remember { androidx.compose.animation.core.Animatable(1f) }
+    // Composition only needs which face is showing; the 580 ms rotation itself is read in the layer.
+    val showsNewArtwork by remember { androidx.compose.runtime.derivedStateOf { ArtworkFlipMotion.showsNewArtwork(flip.value) } }
     val motionFrame = remember { MotionArtworkFrame() }
     var shownTrack by remember { androidx.compose.runtime.mutableStateOf(np) }
     var outgoingArt by remember { androidx.compose.runtime.mutableStateOf(np?.staticAlbumArt) }
@@ -137,7 +139,7 @@ fun AlbumArt(np: NowPlaying?, size: androidx.compose.ui.unit.Dp, corner: android
             clip = true
         }
             .background(Color(0xFF1C1C1F)), contentAlignment = Alignment.Center) {
-        val bmp = if (ArtworkFlipMotion.showsNewArtwork(flip.value)) shownTrack?.staticAlbumArt else outgoingArt
+        val bmp = if (showsNewArtwork) shownTrack?.staticAlbumArt else outgoingArt
         if (bmp != null) {
             androidx.compose.foundation.Image(
                 bitmap = bmp.asImageBitmap(),
@@ -153,7 +155,7 @@ fun AlbumArt(np: NowPlaying?, size: androidx.compose.ui.unit.Dp, corner: android
                 modifier = Modifier.size(size * 0.5f),
             )
         }
-        val motionTrack = shownTrack.takeIf { ArtworkFlipMotion.showsNewArtwork(flip.value) }
+        val motionTrack = shownTrack.takeIf { showsNewArtwork }
         if (expandedArtwork && !reduceMotion && motionTrack?.appleMotionUrl != null) {
             androidx.compose.runtime.key(motionTrack.appleMotionUrl) {
                 AppleMotionArtwork(motionTrack.appleMotionUrl, motionTrack.isPlaying, Modifier.fillMaxSize(), artworkExpansion, motionFrame)

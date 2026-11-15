@@ -28,6 +28,12 @@ internal class IslandMotion(private val scope: CoroutineScope) {
      */
     val contentPresence = Animatable(1f)
     private var presenceAnimation: Job? = null
+    /**
+     * A collapse's landing: the compact pill squashes by at most 2% about its top edge and
+     * rebounds, carrying the card's arrival velocity instead of stopping dead (iOS settles so).
+     */
+    val landingSquash = Animatable(0f)
+    private var squashAnimation: Job? = null
     var returningFromCamera by mutableStateOf(false)
         private set
     private var scaleAnimation: Job? = null
@@ -230,7 +236,7 @@ internal class IslandMotion(private val scope: CoroutineScope) {
         animation?.cancel()
         animation = scope.launch {
             progress.snapTo(start)
-            collapseWithCompanions(velocity)
+            collapseWithCompanions(velocity, land = start >= LANDING_FROM)
             // Compact now, so nothing shows; the next expansion reveals through its own stagger.
             presenceAnimation?.cancel()
             contentPresence.snapTo(1f)
@@ -258,6 +264,8 @@ internal class IslandMotion(private val scope: CoroutineScope) {
             transfer.snapTo(0f)
             pressScale.snapTo(1f)
             contentPresence.snapTo(1f)
+            squashAnimation?.cancel()
+            landingSquash.snapTo(0f)
             returningFromCamera = false
             secondary = false
             mergingCompanions = false
@@ -287,8 +295,9 @@ internal class IslandMotion(private val scope: CoroutineScope) {
     }
 
     /** Restore companions behind any shrinking card before it reaches compact size. */
-    private suspend fun collapseWithCompanions(velocity: Float) = coroutineScope {
+    private suspend fun collapseWithCompanions(velocity: Float, land: Boolean = false) = coroutineScope {
         var returning = false
+        var landed = !land
         fun restoreCompanions() {
             if (returning || !transferringActivities) return
             returning = true
@@ -300,8 +309,23 @@ internal class IslandMotion(private val scope: CoroutineScope) {
         if (progress.value <= .65f) restoreCompanions()
         progress.animateTo(0f, collapseSpring, initialVelocity = velocity) {
             if (value <= .65f) restoreCompanions()
+            if (!landed && value <= LANDING_AT) {
+                landed = true
+                land(this.velocity)
+            }
         }
         restoreCompanions()
+    }
+
+    /** Independent of the collapse coroutine, so dismissal bookkeeping never waits for it. */
+    private fun land(arrivalVelocity: Float) {
+        val impulse = (-arrivalVelocity * LANDING_GAIN).coerceIn(0f, LANDING_MAX_IMPULSE)
+        if (impulse <= 0f) return
+        squashAnimation?.cancel()
+        squashAnimation = scope.launch {
+            landingSquash.snapTo(0f)
+            landingSquash.animateTo(0f, landingSpring, initialVelocity = impulse)
+        }
     }
 
     fun tapRebound() {
@@ -335,6 +359,16 @@ private const val PEEK_GROWTH_AFTER_MERGE = .6f
 /** An unrequested peek eases in a little more gently than a held press, with less bounce. */
 private val peekSpring = IslandGrowth.spec(620, dampingRatio = .85f)
 private const val PRESS_PHASE_MS = 220
+/** Only a collapse from a real card lands; a tap's partial growth just rebounds. */
+private const val LANDING_FROM = .5f
+/** The squash starts as the card is within 3% of compact, from its velocity there. */
+private const val LANDING_AT = .03f
+/** A full collapse arrives at about 1/s; this gives a ~1.5% squash, capped at 2%. */
+private const val LANDING_GAIN = .64f
+/** response 0.28 s, damping 0.55: peak = 0.0233 x impulse, so 0.86 caps the squash at 2%. */
+private val landingSpring = spring<Float>(dampingRatio = .55f,
+    stiffness = IslandGrowth.stiffnessForResponse(.28f), visibilityThreshold = .0001f)
+private const val LANDING_MAX_IMPULSE = .86f
 private val reboundSpring = spring<Float>(dampingRatio = 0.48f, stiffness = 900f, visibilityThreshold = 0.0005f)
 private val anticipationSpring = spring<Float>(dampingRatio = 1f, stiffness = 1100f)
 private val collapseSpring = IslandGrowth.collapse

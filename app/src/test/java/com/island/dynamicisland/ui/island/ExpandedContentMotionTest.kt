@@ -78,4 +78,66 @@ class ExpandedContentMotionTest {
             }
         }
     }
+
+    /** Unit-mass spring from rest, integrated finely: the island's actual expansion trajectory. */
+    private fun expansionAt(seconds: Float, response: Float = .42f, damping: Float = .8f): Float {
+        val omega = 2f * Math.PI.toFloat() / response
+        var x = 0f
+        var v = 0f
+        val dt = 1f / 2000f
+        var t = 0f
+        while (t < seconds) {
+            v += (omega * omega * (1f - x) - 2f * damping * omega * v) * dt
+            x += v * dt
+            t += dt
+        }
+        return x
+    }
+
+    private fun firstTimeReaching(predicate: (Float) -> Boolean): Float {
+        var t = 0f
+        while (t < 1f && !predicate(expansionAt(t))) t += .002f
+        return t
+    }
+
+    @Test fun silhouetteLeadsRowsAndContentStartsAThirdIntoTheMorph() {
+        // The morph's visible duration: until the spring first comes within 1% of full size.
+        val morph = firstTimeReaching { it >= .99f }
+        val firstRow = firstTimeReaching { ExpandedContentMotion.rowReveal(it, 0) >= .02f }
+        val lastRow = firstTimeReaching { ExpandedContentMotion.rowReveal(it, 4) >= .02f }
+        assertTrue("first row at ${firstRow / morph}", firstRow / morph in .30f..0.42f)
+        assertTrue("last row at ${lastRow / morph}", lastRow / morph in .38f..0.55f)
+        // At the moment the silhouette is half grown, nothing is legible yet.
+        for (order in 0..4) assertTrue(ExpandedContentMotion.rowReveal(.45f, order) == 0f)
+    }
+
+    @Test fun rowsAreSharpOpaqueAndFullSizeWhenTheSpringFirstReachesFull() {
+        for (order in 0..4) {
+            assertEquals(1f, ExpandedContentMotion.rowReveal(1f, order), 0f)
+            assertEquals(1f, ExpandedContentMotion.rowReveal(1.06f, order), 0f)
+            assertEquals(0f, ExpandedContentMotion.rowReveal(0f, order), 0f)
+            assertEquals(0f, ExpandedContentMotion.rowReveal(Float.NaN, order), 0f)
+            val reveal = ExpandedContentMotion.rowReveal(1f, order)
+            assertEquals(0f, ExpandedContentMotion.rowBlurDp(reveal), 0f)
+            assertEquals(1f, ExpandedContentMotion.rowScale(reveal), 0f)
+        }
+        assertEquals(.94f, ExpandedContentMotion.rowScale(0f), 1e-6f)
+        assertEquals(ExpandedContentMotion.ROW_BLUR_DP, ExpandedContentMotion.rowBlurDp(0f), 0f)
+    }
+
+    @Test fun rowsArriveInOrderWithContinuousMonotonicReveal() {
+        val amounts = (0..4).map { ExpandedContentMotion.rowReveal(.75f, it) }
+        amounts.zipWithNext().forEach { (earlier, later) -> assertTrue(earlier > later) }
+        assertTrue(amounts.all { it > 0f && it < 1f })
+        for (order in 0..4) {
+            var previous = 0f
+            for (step in 0..1000) {
+                val amount = ExpandedContentMotion.rowReveal(step / 1000f, order)
+                assertTrue(amount >= previous && amount <= 1f)
+                // Narrower windows, but still no visible step per 1/1000 of progress.
+                assertTrue(amount - previous < .006f)
+                previous = amount
+            }
+        }
+    }
 }
