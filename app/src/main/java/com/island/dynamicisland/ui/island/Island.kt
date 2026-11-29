@@ -1,6 +1,7 @@
 package com.island.dynamicisland.ui.island
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
@@ -83,6 +84,7 @@ private fun Modifier.islandEdge(
     expansion: () -> Float,
     collapsedAlpha: Float = 1f,
     smoothing: Float = Squircle.SMOOTHING,
+    edgeOpacity: () -> Float = { 1f },
     cornerPx: () -> Float,
 ): Modifier = drawWithContent {
     val corner = cornerPx().coerceIn(0f, size.minDimension / 2f)
@@ -94,7 +96,8 @@ private fun Modifier.islandEdge(
     // path drifted from a true offset around the corners.
     drawPath(silhouette,
         // Fade with the silhouette's expansion, including interactive dragging.
-        color = color.copy(alpha = color.alpha * lerpFloat(collapsedAlpha, .3f, expansion().coerceIn(0f, 1f))),
+        color = color.copy(alpha = color.alpha * edgeOpacity() *
+            lerpFloat(collapsedAlpha, .3f, expansion().coerceIn(0f, 1f))),
         style = Stroke(width = edge * 2f))
     // Canvas path clips are not reliably anti-aliased, which left a stair-stepped black rim
     // biting into the edge. Paint the silhouette itself (always anti-aliased), and clip the
@@ -239,6 +242,9 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
     }
     @Suppress("NAME_SHADOWING")
     val foregroundPackage = launchingPackage ?: foregroundPackage
+    var previousForeground by remember { mutableStateOf(foregroundPackage) }
+    val foregroundChanged = previousForeground != null && foregroundPackage != null &&
+        previousForeground != foregroundPackage
     val hiddenActivityKeys = currentActivities.filter { isLiveActivitySourceOpen(foregroundPackage, it) }.map { it.key }.toSet()
     val visibleActivities = currentActivities.filterNot { it.key in hiddenActivityKeys }
     var presentedActivities by remember { mutableStateOf(currentActivities) }
@@ -298,8 +304,12 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
     val visibilityMotion = remember { Animatable(0f) }
     val visibility = visibilityMotion.value
     LaunchedEffect(visible, surfaceVisible) {
-        visibilityMotion.animateTo(if (visible) 1f else 0f,
-            tween(if (visible) 520 else 380, easing = FastOutSlowInEasing))
+        val spec = when {
+            surfaceVisible && foregroundChanged && visible -> AppSwitchMotion.sourceReveal
+            surfaceVisible && foregroundChanged -> AppSwitchMotion.sourceHide
+            else -> tween(if (visible) 520 else 380, easing = FastOutSlowInEasing)
+        }
+        visibilityMotion.animateTo(if (visible) 1f else 0f, spec)
         if (!surfaceVisible) onSurfaceHidden()
     }
     SideEffect {
@@ -355,15 +365,22 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
     // A membership change in the compact island reflows through the camera. The outgoing
     // layout, including departed content, stays on screen until it is inside the lens.
     var shownSlots by remember { mutableStateOf(presentedSlots) }
+    val appSwitch = remember { AppSwitchMotion() }
+    // A foreground switch can move the pill even when it leaves the same activities visible.
+    val appSwitchRequested = foregroundChanged && visible && visibility == 1f &&
+        shownSlots.primary != null && presentedSlots.primary != null &&
+        !motion.expanded && motion.fraction < .08f && !musicPeekStaged && !reflow.active
+    val appSwitchHolding = appSwitchRequested || appSwitch.active
     // Tapping a bubble opens its app, hiding it while the tap's rebound is still running.
     // Keep the old layout until the island settles, then reflow; only an expanded card
     // (which owns the transition itself) adopts the new layout immediately.
-    val reflowRequested = tuning.reflowThroughCamera && !motion.expanded && visible && visibility >= 1f &&
+    val reflowRequested = !appSwitchHolding && tuning.reflowThroughCamera && !motion.expanded && visible && visibility >= 1f &&
         shownSlots.primary != null && presentedSlots.primary != null &&
         presentedSlots.keys != shownSlots.keys
     val reflowActive by remember(reflow) { derivedStateOf { reflow.active } }
-    val holdingSlots = reflowActive || reflowRequested
+    val holdingSlots = reflowActive || reflowRequested || appSwitchHolding
     val slots = if (holdingSlots) shownSlots else presentedSlots
+    val latestPresentedSlots by rememberUpdatedState(presentedSlots)
     SideEffect { if (!holdingSlots) shownSlots = presentedSlots }
     val latestHoldingSlots by rememberUpdatedState(holdingSlots)
     val departedActivities = remember { mutableMapOf<String, com.island.dynamicisland.live.LiveUpdate>() }
@@ -495,8 +512,10 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
             onBoundsChanged(0, 0, 0, 0, false)
             onSecondaryBoundsChanged(emptyList())
             shownSlots = presentedSlots
+            previousForeground = foregroundPackage
         }
         if (reflowActive) LaunchedEffect(Unit) { reflow.reset() }
+        if (appSwitch.active) LaunchedEffect(appSwitch) { appSwitch.reset() }
         return
     }
 
@@ -555,15 +574,34 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                 android.util.Log.d("IslandSwitch", message)
         }, reflow = reflow) }
     placementMotion.cameraCenter = (cameraGuide?.centerXFromScreenCenterDp ?: tuning.centerXOffsetDp) - tuning.centerXOffsetDp
-    LaunchedEffect(destinationPlacements) {
-        // Inside the lens nothing is visible, so the new layout is adopted outright.
-        if (reflow.hidden) placementMotion.snap(destinationPlacements)
+    var placedSlots by remember { mutableStateOf(slots) }
+    LaunchedEffect(destinationPlacements, slots, appSwitch.merged) {
+        // Adopt the new layout while its content is inside the lens or the merged capsule.
+        if (reflow.hidden || appSwitch.merged) placementMotion.snap(destinationPlacements)
         else placementMotion.retarget(destinationPlacements)
+        placedSlots = slots
     }
-    // Keyed on holding rather than the request, which clears the moment the slots swap.
-    LaunchedEffect(presentedSlots, holdingSlots, musicPeekStaged) {
+    LaunchedEffect(foregroundPackage, surfaceVisible, musicPeekStaged) {
+        previousForeground = foregroundPackage
+        if (appSwitchRequested) {
+            motion.snapClosed()
+            val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val homePackage = context.packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)
+                ?.activityInfo?.packageName
+            appSwitch.play(returningHome = foregroundPackage == homePackage) {
+                val target = latestPresentedSlots
+                if (target.primary != null) {
+                    shownSlots = target
+                    snapshotFlow { placedSlots }.first { it == target }
+                }
+            }
+        } else appSwitch.reset()
+    }
+    // Keep this effect alive across the slot swap, even after the request clears.
+    val cameraReflowHolding = reflowActive || reflowRequested
+    LaunchedEffect(presentedSlots, cameraReflowHolding, musicPeekStaged) {
         // A peek sequences the camera itself; its end restarts this with the full set.
-        if (!holdingSlots || musicPeekStaged) return@LaunchedEffect
+        if (!cameraReflowHolding || musicPeekStaged) return@LaunchedEffect
         if (!reflow.active) snapshotFlow { compact }.first { it }
         val target = presentedSlots
         if (target.keys != shownSlots.keys) {
@@ -575,13 +613,18 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
         reflow.emerge(target.secondaries.toSet())
     }
     val primaryDestination = ActivityPlacement(primaryCenter, collapsedW.value, 1f, 1f)
+    val lensWidth = (cameraGuide?.horizontalRadiusDp ?: 8f) * 2f
+    val cameraCenter = (cameraGuide?.centerXFromScreenCenterDp ?: tuning.centerXOffsetDp) - tuning.centerXOffsetDp
+    val mergedWidth = maxOf(lensWidth + 4f, collapsedH.value * 3.15f)
+    fun secondaryPlacement(key: String, destination: ActivityPlacement): ActivityPlacement =
+        appSwitch.frame.secondary(placementMotion.frame(key, destination), cameraCenter)
+    fun activityContentAlpha(key: String?): Float = reflow.contentAlpha(key) * appSwitch.frame.contentAlpha
     // The card belongs to the pressed activity, including its original side position.
     fun expansionPlacement(): ActivityPlacement {
         val originKey = if (motion.secondary) selection else slots.primary
-        return placementMotion.frame(originKey, destinationPlacements[originKey] ?: primaryDestination)
+        val frame = placementMotion.frame(originKey, destinationPlacements[originKey] ?: primaryDestination)
+        return appSwitch.frame.primary(frame, cameraCenter, mergedWidth)
     }
-    val lensWidth = (cameraGuide?.horizontalRadiusDp ?: 8f) * 2f
-    val cameraCenter = (cameraGuide?.centerXFromScreenCenterDp ?: tuning.centerXOffsetDp) - tuning.centerXOffsetDp
     fun mergeTarget(ownsPromotion: Boolean): ActivityPlacement =
         if (motion.returningFromCamera && !ownsPromotion)
             ActivityPlacement(cameraCenter, lensWidth, 1f, 0f)
@@ -629,10 +672,13 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
     val cameraY = cameraGuide?.centerYDp ?: (tuning.topOffsetDp + collapsedH.value / 2f)
     val contentReveal = ((visibility - .15f) / .85f).coerceIn(0f, 1f)
     val trackChanges = remember { MusicTrackChangeTracker() }
+    val latestAppSwitchHolding by rememberUpdatedState(appSwitchHolding)
+    val latestSourceAppOpen by rememberUpdatedState(sourceAppOpen)
     LaunchedEffect(nowPlaying?.trackIdentity) {
-        val changed = trackChanges.changed(nowPlaying)
-        if (changed && nowPlaying?.isPlaying == true && !sourceAppOpen &&
-            (slots.primary == IslandActivities.MUSIC || IslandActivities.MUSIC in slots.secondaries) &&
+        if (!trackChanges.changed(nowPlaying)) return@LaunchedEffect
+        snapshotFlow { latestAppSwitchHolding }.first { !it }
+        if (gestureNp?.isPlaying == true && !latestSourceAppOpen &&
+            IslandActivities.MUSIC in gestureSlots.keys &&
             (!motion.previewActive || motion.musicPeek) && !activityTouchActive) {
             selectedKey = IslandActivities.MUSIC
             // A new song during an open peek just restarts it with the new label.
@@ -702,7 +748,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
             val lensDiameter = (cameraGuide?.horizontalRadiusDp ?: 8f) * 2f
             val grown = visibility * lens
             scaleX = ((lensDiameter / collapsedW.value).coerceIn(.05f, 1f) * (1f - grown) + grown)
-            scaleY = .55f + .45f * grown
+            scaleY = (.55f + .45f * grown) * appSwitch.frame.heightScale
         },
         content = {
             // Only the shadow is blurred. It lives outside the card's clipping layer and
@@ -743,7 +789,8 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         expansion = { motion.fraction },
                         // Compact music keeps a dimmer outline so it stays close to the camera's black.
                         collapsedAlpha = if (selection == IslandActivities.MUSIC) .45f else 1f,
-                        smoothing = cornerSmoothing) {
+                        smoothing = cornerSmoothing,
+                        edgeOpacity = { appSwitch.frame.contentAlpha }) {
                         with(density) {
                             lerp(collapsedH / 2, expandedCorner, motion.fraction.coerceIn(0f, 1f)).toPx()
                         }
@@ -972,7 +1019,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         ((height - contentEnvelopeHeight * contentScale) / 2f).roundToInt()) {
                         scaleX = contentScale
                         scaleY = contentScale
-                        alpha = reflow.contentAlpha(slots.primary)
+                        alpha = activityContentAlpha(slots.primary)
                         // Placement already centers the scaled envelope. A center pivot would
                         // add a second (unscaledSize - scaledSize) / 2 offset down and right.
                         transformOrigin = TransformOrigin(0f, 0f)
@@ -993,7 +1040,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                     primaryCompact.placeWithLayer((width - primaryCompact.width) / 2,
                         (height - primaryCompact.height) / 2) {
                         // Fade rather than let the pill's edge cut through it on a reflow.
-                        alpha = reflow.contentAlpha(slots.primary)
+                        alpha = activityContentAlpha(slots.primary)
                         scaleX = overshoot
                         scaleY = overshoot
                     }
@@ -1057,7 +1104,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         
                         scaleX = renderedArtSize / 54.dp
                         scaleY = scaleX
-                        alpha = reflow.contentAlpha(slots.primary)
+                        alpha = activityContentAlpha(slots.primary)
                         shape = RoundedCornerShape(lerp(collapsedH * CompactArtworkFraction * CompactArtworkCornerFraction,
                             (expandedCorner - contentTop).coerceIn(0.dp, headerHeight / 2), p) / scaleX)
                         clip = true
@@ -1103,7 +1150,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         
                         scaleX = renderedBarsWidth.toPx() / equalizer.width
                         scaleY = renderedBarsHeight.toPx() / equalizer.height
-                        alpha = reflow.contentAlpha(slots.primary)
+                        alpha = activityContentAlpha(slots.primary)
                         swell(barsLeft, barsTop)
                     }
                 }
@@ -1115,7 +1162,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                 val travelsInward = ownsPromotion || motion.mergingCompanions
                 val position = bubblePositions[index]
                 val destination = destinationPlacements.getValue(activityKey)
-                fun arrivalFrame() = placementMotion.frame(activityKey, destination)
+                fun arrivalFrame() = secondaryPlacement(activityKey, destination)
             // The gesture owner spans the full travel path while held, so moving the visual
             // out from under a stationary finger cannot cancel the long press.
             Box(Modifier.pointerInput(activityKey, dismissRequest) {
@@ -1181,10 +1228,11 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                         clip = false
                     }.islandEdge(if (activityKey == IslandActivities.MUSIC) musicEdge else neutralEdge,
                         expansion = { motion.fraction },
-                        collapsedAlpha = if (activityKey == IslandActivities.MUSIC) .45f else 1f) { with(density) { (collapsedH / 2).toPx() } }
+                        collapsedAlpha = if (activityKey == IslandActivities.MUSIC) .45f else 1f,
+                        edgeOpacity = { appSwitch.frame.contentAlpha }) { with(density) { (collapsedH / 2).toPx() } }
                     .background(Color.Black)) {
                     Box(Modifier.graphicsLayer {
-                        alpha = reflow.contentAlpha(activityKey)
+                        alpha = activityContentAlpha(activityKey)
                         // Swell with the bubble's entrance overshoot, and scale with the content fade.
                         scaleX = placementMotion.overshootScale(activityKey) * ActivityBubbleMotion.fadeScale(alpha)
                         scaleY = scaleX
@@ -1234,7 +1282,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                 val travelsInward = ownsPromotion || motion.mergingCompanions
             val position = bubblePositions[index]
             val destination = destinationPlacements.getValue(activityKey)
-            val arrivalFrame = placementMotion.frame(activityKey, destination)
+            val arrivalFrame = secondaryPlacement(activityKey, destination)
             val targetLeft = mergeLeft(ownsPromotion)
             val targetWidth = mergeTarget(ownsPromotion).width.dp
             measurables[index + 2].measure(androidx.compose.ui.unit.Constraints.fixed(
@@ -1263,7 +1311,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                 val travelsInward = ownsPromotion || motion.mergingCompanions
                 val t = if (travelsInward) motion.transfer.value.coerceIn(0f, 1f) else 0f
                 val destination = destinationPlacements.getValue(activityKey)
-                val arrivalFrame = placementMotion.frame(activityKey, destination)
+                val arrivalFrame = secondaryPlacement(activityKey, destination)
                 val targetLeft = mergeLeft(ownsPromotion)
                 val targetWidth = mergeTarget(ownsPromotion).width.dp
                 val arrivalLeft = displayWidth / 2f + tuning.centerXOffsetDp + arrivalFrame.center - arrivalFrame.width / 2f
@@ -1275,7 +1323,8 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
                     // Only the selected activity may sit above the card. Pair companions
                     // return underneath it, just like companions in the three-activity layout.
                     zIndex = if (ownsPromotion) 2f else 0f)
-                val visible = placementMotion.progress.value >= .98f && reflow.pressable && progress < .25f && (!motion.transferringActivities || ownsPromotion) &&
+                val visible = !appSwitchRequested && appSwitch.pressable && placementMotion.progress.value >= .98f &&
+                    reflow.pressable && progress < .25f && (!motion.transferringActivities || ownsPromotion) &&
                     movingLeft >= 0 && movingLeft + width <= constraints.maxWidth && movingTop + with(density) { collapsedH.roundToPx() } <= constraints.maxHeight
                 ActivityTouchBounds(activityKey, movingLeft, movingTop, if (visible) width else 0,
                     if (visible) with(density) { collapsedH.roundToPx() } else 0)
@@ -1291,7 +1340,7 @@ private fun IslandPill(dismissRequest: Int, foregroundPackage: String?, onBounds
             val touchWidth = compactTouch?.let { with(density) { it.width.dp.roundToPx() } } ?: pill.width
             // Nothing is pressable while activities are drawn into the camera, but an entrance
             // accepts taps once it has mostly grown out, so quick repeated switches land.
-            val touchable = visible && reflow.pressable
+            val touchable = visible && reflow.pressable && !appSwitchRequested && appSwitch.pressable
             onBoundsChanged(touchLeft, top, if (touchable) touchWidth else 0, if (touchable) pill.height else 0,
                 // A music peek behaves like the compact pill: touches elsewhere reach the app below.
                 visible && !motion.musicPeek && (motion.transferringActivities || motion.expanded || progress >= IslandGrowth.hapticProgress))
