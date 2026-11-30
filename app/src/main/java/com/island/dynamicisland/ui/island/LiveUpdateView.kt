@@ -478,6 +478,7 @@ private fun ExpandedLiveUpdateContent(live: LiveUpdate, appear: () -> Float, int
     val buttonCorner = (islandCorner - edgeInset).coerceAtLeast(0.dp)
     val secondaryClock = live.text.isNotBlank() || live.details.isNotBlank()
     val isSports = live.sportsScore != null
+    val headerStopwatch = live.stopwatch?.takeIf { !isSports && live.countdown == null && !secondaryClock }
     val headline = com.island.dynamicisland.live.activityHeadline(live)
     val cameraInset = com.island.dynamicisland.live.activityCameraInset(cameraSafeTop.value, topPadding.value).dp
     Column(Modifier.fillMaxWidth().padding(horizontal = edgeInset).padding(top = topPadding, bottom = edgeInset)) {
@@ -530,16 +531,16 @@ private fun ExpandedLiveUpdateContent(live: LiveUpdate, appear: () -> Float, int
                         }
                     }
                 }
-                live.countdown?.let { clock ->
-                    NumericTickerText(countdownTime(clock, active = stopwatchActive), enabled = stopwatchActive, color = liveAccent,
-                        fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Medium,
-                        fontFamily = IslandFontFamily, style = TextStyle(fontFeatureSettings = "tnum"),
-                        modifier = Modifier.align(Alignment.CenterVertically).padding(start = 4.dp, end = 8.dp))
-                }
-                // ActivityKit-style trailing region: the key value large in the app's tint, its caption small.
-                if (live.countdown == null && live.transfer == null && !live.isNavigation && live.agents == null) {
-                    live.keyValue?.let { value -> ExpandedKeyValue(value, stopwatchActive,
-                        Modifier.align(Alignment.CenterVertically).padding(start = 8.dp, end = 8.dp)) }
+                when {
+                    live.countdown != null -> ExpandedClockReadout(
+                        countdownTime(live.countdown, active = stopwatchActive), stopwatchActive, fractional = false)
+                    headerStopwatch != null -> ExpandedClockReadout(
+                        stopwatchTime(headerStopwatch, precise = true, active = stopwatchActive),
+                        stopwatchActive, fractional = true)
+                    live.transfer == null && !live.isNavigation && live.agents == null -> {
+                        live.keyValue?.let { value -> ExpandedKeyValue(value, stopwatchActive,
+                            Modifier.align(Alignment.CenterVertically).padding(start = 8.dp, end = 8.dp)) }
+                    }
                 }
             }
         }
@@ -550,9 +551,6 @@ private fun ExpandedLiveUpdateContent(live: LiveUpdate, appear: () -> Float, int
                         .then(if (interactive) Modifier.clickable(onClick = onOpenSource) else Modifier)
                         .padding(top = 8.dp))
             }
-        }
-        if (!secondaryClock && !isSports) live.stopwatch?.let { clock ->
-            LiveActivityClock(clock, appear, compactHeight, topPadding, stopwatchActive, interactive, onOpenSource)
         }
         if (live.transfer != null) {
             LiveActivityReveal(appear, 1, compactHeight, topPadding) {
@@ -766,17 +764,21 @@ private fun SportsPlayerSummary(player: com.island.dynamicisland.live.SportsPlay
 }
 
 @Composable
-private fun LiveActivityClock(clock: com.island.dynamicisland.live.Stopwatch,
-                              appear: () -> Float, compactHeight: Dp, topPadding: Dp, active: Boolean,
-                              interactive: Boolean, onOpenSource: () -> Unit) {
-    LiveActivityReveal(appear, 1, compactHeight, topPadding) {
-        NumericTickerText(stopwatchTime(clock, precise = true, active = active), enabled = active, fractionalTime = true, color = liveAccent,
-            fontSize = 40.sp, lineHeight = 50.sp, fontWeight = FontWeight.Light,
-            fontFamily = IslandFontFamily,
-            modifier = Modifier.fillMaxWidth()
-                .then(if (interactive) Modifier.clickable(onClick = onOpenSource) else Modifier)
-                .padding(top = 8.dp, bottom = 4.dp),
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+private fun ExpandedClockReadout(value: String, active: Boolean, fractional: Boolean) {
+    BoxWithConstraints(
+        Modifier.fillMaxWidth(.6f).padding(end = 8.dp),
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        val style = TextStyle(fontSize = 40.sp, lineHeight = 48.sp,
+            fontFamily = IslandFontFamily, fontWeight = FontWeight.Light, fontFeatureSettings = "tnum")
+        val measurer = rememberTextMeasurer()
+        // Tabular digits keep the fitted size stable as the time ticks.
+        val sample = value.map { if (it in '0'..'9') '0' else it }.joinToString("")
+        val width = measurer.measure(sample, style, maxLines = 1, softWrap = false).size.width
+        val available = with(LocalDensity.current) { maxWidth.toPx() }
+        val scale = (available / width.coerceAtLeast(1)).coerceIn(.01f, 1f)
+        NumericTickerText(value, enabled = active, fractionalTime = fractional, color = liveAccent,
+            style = style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale))
     }
 }
 
